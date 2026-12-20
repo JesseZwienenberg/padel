@@ -234,6 +234,11 @@ loader in `db.py` → use it.
   stored player known by name only (an old Rating page without their number) stays keyed by name:
   `resolve_players` drops the page's profile id for them. You on someone else's page link to your own
   Dashboard, so you have no profile id there: you are found by name (and have a member number).
+  **Links in a file from the browser script are relative** (`/profiel/<id>`; a page saved with Ctrl+S has
+  them absolute): `_PROFILE_RE` takes both. `resolve_players` keeps every appearance of the page's owner
+  in one group (name = owner's), because `count_new` (the preview) runs first and gives some of them a
+  member number; split, the owner became a second player of your name. A parsed player without a
+  profile id may still be a stored player that has one (found by name).
 - **A group's roster is matched to players on load, by name.** `group_roster` holds the registered
   players of a saved tournament category page (`parser.parse_category_page`, `importer.import_category`);
   the page has no member numbers and most of those players are not in `players` yet. `kit.ctx()` adds
