@@ -22,7 +22,7 @@ padel/core/theme.py  palette, CSS, page_shell(), NAV, card/grid/metric/heading/n
 padel/core/db.py     URL normalising + Alembic runner (upgrade at startup)
 padel/core/idle.py   online only (IDLE_MINUTES): idle tab -> /paused; lost connection -> reload
 padel/browser/       save_history.js: the browser script (bookmark) that collects a whole match history;
-                     receive_history.js: takes it from the MijnKNLTB tab on the Import page
+                     receive_history.js: takes it from the profiel.knltb.nl tab on the Import page
 padel/pages/*.py     one page each, exposing render() (15 pages; scouting.py = groups)
 padel/migrations/    Alembic env.py + versions/
 tests/               logic tests, test_migrations.py, test_app.py (NiceGUI user fixture),
@@ -198,10 +198,15 @@ loader in `db.py` → use it.
   `main h3` in a `div.rounded-xl` card, `button[aria-label="Next Page"|"First Page"]`, season buttons
   in `main li` (the chosen one `.bg-white`; hidden on a phone, but there), "N gespeeld" in a `main dd`.
   An empty list means "still loading", except for a season without matches (`settled`).
+- **The Dashboard is not the match history.** profiel.knltb.nl opens on `/dashboard`, which shows only the
+  latest three matches and links to the full list ("Alle wedstrijden": `/wedstrijdgeschiedenis?sport=Padel`;
+  another player's is `/profiel/<id>/wedstrijdgeschiedenis`). Started anywhere else, the script offers a
+  button to that list; a bookmark stops when the page changes, so it is started again there. Say
+  "profiel.knltb.nl" for this site in texts: MijnKNLTB (mijnknltb.toernooi.nl) is the tournament site.
 - **Sending instead of downloading.** "Send to padel app" opens `/import?from=knltb` at the address the script
   was copied from (`const APP`, filled in by `browser.script(app_url)`; the browser is asked for it, because
   behind Google's sign-in the server does not know it). `receive_history.js` then posts `ready` to the
-  MijnKNLTB tab (`window.opener.postMessage`), gets the file and gives it to the uploader, so it takes the
+  profiel.knltb.nl tab (`window.opener.postMessage`), gets the file and gives it to the uploader, so it takes the
   same route as an upload and nothing is stored before Import is tapped. Both sides check the other's
   origin; keep it that way. It needs the link between the two tabs: a `Cross-Origin-Opener-Policy` on
   MijnKNLTB or on the app would cut it, and then "Download file" is the way. Never put the matches in a URL.

@@ -219,7 +219,7 @@ async def test_matches_sent_by_the_bookmark(empty_db, user: User, history_html):
     Import page again after the import."""
     from conftest import export_file, main_of
     await user.open("/import?from=knltb")
-    await user.should_see("Waiting for the matches from the MijnKNLTB tab")
+    await user.should_see("Waiting for the matches from the KNLTB tab")
     data = export_file("https://profiel.knltb.nl/profiel/003FAKE00000002AAA/wedstrijdgeschiedenis?sport=Padel",
                        [("Seizoen 2026-2027", main_of(history_html))])
     upload = next(iter(user.find(kind=ui.upload).elements))
