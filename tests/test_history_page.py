@@ -408,3 +408,13 @@ def test_both_halves_of_sending_speak_the_same_language():
     assert f"const SITE = 'https://{parser.HISTORY_HOST}';" in take
     assert "e.origin !== SITE" in take and "}, SITE);" in take
     assert "'*'" not in send + take
+
+
+def test_started_on_the_dashboard_the_script_offers_the_full_list():
+    """profiel.knltb.nl opens on the Dashboard, with only the latest matches: the script offers a button to
+    the full match history there (checked by eye in Chrome; these tests run no browser)."""
+    from padel import browser
+    s = browser.script("https://padel.example")
+    assert "'Open all matches'" in s and "start the bookmark (psave) again there" in s
+    assert "'/wedstrijdgeschiedenis'" in s and "searchParams.set('sport', 'Padel')" in s
+    assert "const site = 'https://profiel.knltb.nl';" in s and f"https://{parser.HISTORY_HOST}" == "https://profiel.knltb.nl"
