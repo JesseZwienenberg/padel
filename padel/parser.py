@@ -68,7 +68,11 @@ class ParsedPlayer:
 
     @property
     def key(self) -> str:
-        return self.member_no or "name:" + self.name.lower()
+        """Who this is in a match's de-duplication key: the member number, else the KNLTB profile id
+        (the match history page shows no member numbers), else the name."""
+        if self.member_no:
+            return self.member_no
+        return f"pid:{self.profile_id}" if self.profile_id else "name:" + self.name.lower()
 
 
 @dataclass

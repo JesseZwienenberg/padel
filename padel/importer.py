@@ -224,12 +224,21 @@ def validate(page: ParsedPage, season: str | None = None, formula_from: str | No
              for m in inferred])
 
     # 5. identities
-    missing = sorted({p.name for m in page.matches for p in m.players if not p.member_no})
-    if missing and page.layout == "history":
-        add("Player ids", "info",
-            f"The page shows no member numbers. {len(missing)} player(s) are not stored with one (new players, "
-            "or known by name only); they are recognised by their KNLTB profile and name.", missing)
-    elif missing:
+    if page.layout == "history":
+        # the page shows no member numbers: players are told apart by their KNLTB profile (the link on
+        # their name); only a player without one is known by name only. Not counted: the owner of your
+        # own page and you on someone else's (your name links to your Dashboard), who are you.
+        owner = (page.owner_name or "").lower()
+        missing = sorted({p.name for m in page.matches for p in m.players
+                          if not p.member_no and not p.profile_id and p.name.lower() != owner
+                          and not (p.href or "").rstrip("/").endswith("/dashboard")})
+        if missing:
+            add("Player ids", "info", f"{len(missing)} player(s) have no KNLTB profile link here; they are "
+                "recognised by name.", missing)
+        missing = []
+    else:
+        missing = sorted({p.name for m in page.matches for p in m.players if not p.member_no})
+    if missing:
         add("Player ids", "warning",
             f"{len(missing)} player(s) without a member number; they are matched by name.", missing)
     if not page.member_no and not (page.layout == "history" and page.owner_name):
@@ -364,8 +373,10 @@ def resolve_players(session: Session, page: ParsedPage, extra: list[ParsedPlayer
     their KNLTB profile id (stored after the first import of such a page), else by name: one stored
     player of that name, else the one whose last stored rating is closest. A stored player with another
     profile id, or with another member number than the page gives, is someone else. Every player found
-    gets the stored member number (or none, for a player known by name only), so the de-duplication
-    key of a match is the same as when it came from an old Rating page.
+    gets the stored member number, so the de-duplication key of a match is the same as when it came from
+    an old Rating page; a player without one is in that key by profile id (migration 0007). A stored
+    player with neither (known by name only, from an old Rating page) stays keyed by name: their stored
+    matches are, so the page's profile id is not used for them.
 
     Returns {id(parsed player): stored player}. Old Rating pages are left alone (they have member numbers).
     """
@@ -406,9 +417,12 @@ def resolve_players(session: Session, page: ParsedPage, extra: list[ParsedPlayer
         if row is None:
             continue
         claimed[row.id] = who
+        by_name_only = row.member_no is None and row.profile_id is None
         for x in ps:
             found[id(x)] = row
             x.member_no = row.member_no
+            if by_name_only:
+                x.profile_id = None
     return found
 
 
