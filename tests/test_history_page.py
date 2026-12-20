@@ -117,7 +117,13 @@ def test_validation_report(history_page):
     assert "(1 here); 3 were worked out" in detail(rep, "Rating changes")
     assert "1 without a known change" in detail(rep, "Rating changes")
     assert next(c for c in rep["checks"] if c["name"] == "Rating changes")["items"][0]["why"] == "not rated yet"
-    assert status(rep, "Player ids") == "info"       # no member numbers on this page: not a warning
+    # no member numbers on this page, but every player is known by their profile (or is you): no note
+    assert "Player ids" not in [c["name"] for c in rep["checks"]]
+    page = copy.deepcopy(history_page)
+    stranger = next(p for p in page.matches[0].players if p.profile_id and p.profile_id != OLAF)
+    stranger.profile_id = None
+    rep = importer.validate(page)
+    assert status(rep, "Player ids") == "info" and "recognised by name" in detail(rep, "Player ids")
 
 
 # ------------------------------------------------------------------ importing
@@ -204,16 +210,53 @@ def test_player_with_another_profile_id_is_someone_else(history_page, db_url):
         assert names == {"Jelle Meidoorn"}
 
 
-def test_owner_known_by_name_only_keeps_that_identity(history_page, db_url):
+def test_owner_without_member_number_is_known_by_profile_id(history_page, db_url):
     """An owner stored without a member number (first seen on someone else's match history page) is
-    found by profile id; their matches keep the name-based keys they were stored under."""
+    found by profile id, and is in the matches' keys by that id."""
     with db.session_scope(db_url) as s:
         s.add(db.Player(name="Olaf Goudvink", profile_id=OLAF))
     with db.session_scope(db_url) as s:
         res = importer.import_page(s, copy.deepcopy(history_page), "olaf.html")
         olaf = s.execute(select(db.Player).where(db.Player.name == "Olaf Goudvink")).scalar_one()
         assert res.owner_player_id == olaf.id and olaf.member_no is None
+        keys = list(s.execute(select(db.Match.dedupe_key)).scalars())
+        assert all(f"pid:{OLAF}" in k for k in keys) and not any("name:olaf" in k for k in keys)
+    with db.session_scope(db_url) as s:
+        assert importer.import_page(s, copy.deepcopy(history_page), "olaf.html").n_new == 0
+
+
+def test_player_known_by_name_only_keeps_that_identity(history_page, db_url):
+    """A player stored by name alone (an old Rating page without their member number) has stored matches
+    keyed by name: they stay keyed so, and the page's profile id is not given to them."""
+    with db.session_scope(db_url) as s:
+        s.add(db.Player(name="Olaf Goudvink"))
+    with db.session_scope(db_url) as s:
+        importer.import_page(s, copy.deepcopy(history_page), "olaf.html")
+        olaf = s.execute(select(db.Player).where(db.Player.name == "Olaf Goudvink")).scalar_one()
+        assert olaf.profile_id is None
         assert all("name:olaf goudvink" in k for k in s.execute(select(db.Match.dedupe_key)).scalars())
+    with db.session_scope(db_url) as s:
+        assert importer.import_page(s, copy.deepcopy(history_page), "olaf.html").n_new == 0
+
+
+def test_two_players_of_one_name_stay_two(history_page, db_url):
+    """Without member numbers, two people of the same name are told apart by their KNLTB profile."""
+    page = copy.deepcopy(history_page)
+    others = {}
+    for m in page.matches:
+        for p in m.players:
+            if p.profile_id and p.profile_id != OLAF:
+                others.setdefault(p.profile_id, p.name)
+    (a, name_a), (b, _) = list(others.items())[:2]
+    for m in page.matches:
+        for p in m.players:
+            if p.profile_id == b:
+                p.name = name_a                         # a namesake with another profile
+    with db.session_scope(db_url) as s:
+        res = importer.import_page(s, page, "olaf.html")
+        rows = s.execute(select(db.Player).where(db.Player.name == name_a)).scalars().all()
+        assert sorted(r.profile_id for r in rows) == sorted([a, b])
+        assert res.n_new == len([m for m in history_page.matches])
 
 
 def test_link_to_the_match_history_page():

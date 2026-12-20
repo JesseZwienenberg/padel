@@ -75,9 +75,9 @@ The app is online (Cloud Run + Neon, behind Google sign-in); see README. `REVIEW
   is never replaced by one from another page. "No change shown" is read as 0 for the logged-in player
   (seen twice, both fit the formula).
 - **Players first seen on the match history page** have no member number: the dedupe key uses their
-  name and they are recognised by profile id. If their own page later shows their number it is not
-  stored (that would change the keys of their stored matches). Two new players of one name on one
-  page become one player.
+  KNLTB profile id. If their own page later shows their number it is not stored (that would change the
+  keys of their stored matches). A player whose stored matches were keyed by a name they no longer
+  have (renamed before migration 0007) keeps those keys, so a re-import adds those matches again.
 
 ## Formula
 - Gender inference (`padel/genders.py`) knows HD/DD/GD, Heren/Dames/Gemengd. Open categories

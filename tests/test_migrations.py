@@ -104,3 +104,41 @@ def test_profile_id_migration_on_a_filled_database(url, page):
     with db.session_scope(url) as s:
         assert len(db.load_matches_df(s)) == 62
         assert s.query(db.Player).filter(db.Player.profile_id.is_(None)).count() == len(db.load_players_df(s))
+
+
+
+def test_profile_id_keys_migration(url, history_page):
+    """0007: stored matches of a player without a member number are keyed by profile id instead of name.
+    Down and up again is lossless; a match stored under a name the player no longer has is left alone."""
+    from sqlalchemy import select
+
+    def keys():
+        with db.session_scope(url) as s:
+            return {m.id: m.dedupe_key for m in s.execute(select(db.Match)).scalars()}
+
+    with db.session_scope(url) as s:
+        importer.import_page(s, copy.deepcopy(history_page), "olaf.html")
+    before = keys()
+    assert any("pid:" in k for k in before.values())
+    engine = db.get_engine(url)
+    cfg = core_db.alembic_config(engine)
+
+    command.downgrade(cfg, "0006")
+    old = keys()
+    assert not any("pid:" in k for k in old.values()) and any("name:" in k for k in old.values())
+    command.upgrade(cfg, "head")
+    assert schema_diff(engine) == [] and keys() == before
+    with db.session_scope(url) as s:
+        assert importer.import_page(s, copy.deepcopy(history_page), "olaf.html").n_new == 0
+
+    command.downgrade(cfg, "0006")
+    with db.session_scope(url) as s:
+        player = s.execute(select(db.Player).where(db.Player.member_no.is_(None),
+                                                   db.Player.profile_id.is_not(None))).scalars().first()
+        player.name, pid = "Someone Renamed", player.id
+        theirs = {m.id for m in s.execute(select(db.Match)).scalars()
+                  if pid in (m.team1_p1, m.team1_p2, m.team2_p1, m.team2_p2)}
+    command.upgrade(cfg, "head")
+    after = keys()
+    assert theirs and all(after[i] == old[i] for i in theirs)                 # left as they were
+    assert all(after[i] == before[i] for i in after if i not in theirs)       # the rest: by profile id

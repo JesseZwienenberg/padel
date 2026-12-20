@@ -227,8 +227,13 @@ loader in `db.py` → use it.
   else by name (closest last rating among namesakes; never one with another profile id or member
   number) and gives the parsed player the stored member number, so the de-duplication key is the same
   as from an old page. It must run before any dedupe key of such a page is made: `count_new`,
-  `score_conflicts` and `import_page` call it. A player first seen there has no member number and is
-  keyed by name, and keeps that identity even if their own page later shows their number.
+  `score_conflicts` and `import_page` call it. **In the dedupe key a player is their member number, else
+  `pid:<profile id>`, else `name:<name>`** (`ParsedPlayer.key`; migration 0007 moved stored keys from name
+  to profile id, only where the stored key is exactly the old rule's). A player first seen there has no
+  member number and keeps the profile id identity even if their own page later shows their number. A
+  stored player known by name only (an old Rating page without their number) stays keyed by name:
+  `resolve_players` drops the page's profile id for them. You on someone else's page link to your own
+  Dashboard, so you have no profile id there: you are found by name (and have a member number).
 - **A group's roster is matched to players on load, by name.** `group_roster` holds the registered
   players of a saved tournament category page (`parser.parse_category_page`, `importer.import_category`);
   the page has no member numbers and most of those players are not in `players` yet. `kit.ctx()` adds
