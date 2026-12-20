@@ -290,7 +290,9 @@ def test_import_freshness_flags_pages_that_are_behind(db_url, late_round_page):
     row = fresh.iloc[0]
     assert len(fresh) == 1 and row["player"] == "Sven IJsvogel" and row["newer_elsewhere"] == 0
     assert row["last_match"] == pd.Timestamp("2026-10-30") and pd.notna(row["imported_at"])
-    assert row["page_url"].startswith("https://mijnknltb.toernooi.nl/player-profile/") and row["page_url"].endswith("/Rating")
+    assert row["page_url"] is None              # no profile id known: no link (the old Rating tab is gone)
+    mine = metrics.import_freshness(*args, orders, players, me_id=pid).iloc[0]
+    assert mine["page_url"] == "https://profiel.knltb.nl/wedstrijdgeschiedenis?sport=Padel"     # yours
     # as if the two matches of 30 October had come from another player's page instead
     raw = args[2]
     late = set(raw.loc[pd.to_datetime(raw["date"]) == pd.Timestamp("2026-10-30"), "match_id"])

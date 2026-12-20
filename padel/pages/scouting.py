@@ -16,7 +16,7 @@ ROSTER_COLS = ["team", "seed", "player", "page_url", "state", "imported_at", "la
 ROSTER_LABELS = {"team": "Team", "seed": "Seed", "player": "Player", "club": "Club", "rating_listed": "Rating on list",
                  "rating_now": "Rating in database", "matches": "Matches", "state": "Their page",
                  "imported_at": "Imported on", "last_match": "Last match on page",
-                 "page_url": "MijnKNLTB"}
+                 "page_url": "KNLTB"}
 ROSTER_FORMATS = {"team": "int", "seed": "int", "rating_listed": "f4", "rating_now": "f4", "matches": "int",
                   "imported_at": "date", "last_match": "date", "page_url": None}
 TOURNAMENT_HELP = ("On MijnKNLTB open the tournament, go to **Onderdelen** and click your category: the page with "
@@ -177,7 +177,7 @@ def _player_rows(c: kit.Ctx, members: list[int]) -> pd.DataFrame:
 def _roster(c: kit.Ctx, group: dict, rows: pd.DataFrame) -> pd.DataFrame:
     """The registered teams of a tournament category: who is in the database, whose own page is
     imported and how recent it is, with a link to open each player's page by hand."""
-    fresh = metrics.import_freshness(c.seasons, c.imports, c.raw, c.orders, c.players)
+    fresh = metrics.import_freshness(c.seasons, c.imports, c.raw, c.orders, c.players, c.me_id)
     roster = metrics.roster_table(group["roster"], group["roster_ids"], group["roster_at"], rows, fresh,
                                   c.match_counts())
     when = f"list of {pd.Timestamp(group['roster_at']):%-d %b %Y}" if group["roster_at"] else None
@@ -196,7 +196,7 @@ def _roster(c: kit.Ctx, group: dict, rows: pd.DataFrame) -> pd.DataFrame:
     # plain links: you open and save the page yourself, the app never contacts the site
     t.add_slot("body-cell-page_url", """
         <q-td :props="props"><a v-if="props.value" class="ph-link" :href="props.value" target="_blank"
-          rel="noopener noreferrer">{{ props.value.includes('/player-profile/') ? 'rating page' : 'tournament page' }} ↗</a></q-td>""")
+          rel="noopener noreferrer">{{ props.value.includes('profiel.knltb.nl') ? 'match history' : 'tournament page' }} ↗</a></q-td>""")
     t.mark("roster")
     return roster
 

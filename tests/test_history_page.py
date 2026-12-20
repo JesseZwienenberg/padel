@@ -260,10 +260,10 @@ def test_two_players_of_one_name_stay_two(history_page, db_url):
 
 
 def test_link_to_the_match_history_page():
-    assert metrics.rating_page_url(OLAF, "00000030-0000-4000-8000-000000000000") == (
-        f"https://profiel.knltb.nl/profiel/{OLAF}/wedstrijdgeschiedenis?sport=Padel")
-    assert metrics.rating_page_url(None, "d5f5030c").endswith("/player-profile/d5f5030c/Rating")
-    assert metrics.rating_page_url(float("nan"), None) is None
+    assert metrics.rating_page_url(OLAF) == f"https://profiel.knltb.nl/profiel/{OLAF}/wedstrijdgeschiedenis?sport=Padel"
+    assert metrics.rating_page_url(OLAF, me=True) == metrics.rating_page_url(OLAF)
+    assert metrics.rating_page_url(None, me=True) == "https://profiel.knltb.nl/wedstrijdgeschiedenis?sport=Padel"
+    assert metrics.rating_page_url(None) is None and metrics.rating_page_url(float("nan")) is None
 
 
 def test_two_stored_players_of_one_name_closest_rating_wins(history_page, db_url):

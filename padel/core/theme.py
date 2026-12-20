@@ -115,7 +115,9 @@ html, body {{ background:{BG}; color:var(--ph-ink);
   background:#130e24 !important; }}
 .ph-table th:first-child {{ z-index:3; background:#191330 !important; }}
 .ph-table td.text-right {{ font-family:'IBM Plex Mono',monospace; font-size:13px; }}
-.ph-table tbody tr:hover td {{ background:#1d1636 !important; }}
+/* only with a mouse: on a phone a touch that starts a scroll would light the row up and repaint it
+   mid-scroll, and the pinned first column could come out without its background */
+@media (hover:hover) {{ .ph-table tbody tr:hover td {{ background:#1d1636 !important; }} }}
 .ph-table .q-table__bottom {{ border:0; color:var(--ph-muted); }}
 
 /* ranked table (leaderboard): own header click, the rank as small muted type before the name, the selected
