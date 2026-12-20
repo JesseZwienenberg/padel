@@ -21,7 +21,8 @@ padel/core/config.py paths and env vars (PADEL_PORT, PADEL_DATA, PADEL_STORAGE_S
 padel/core/theme.py  palette, CSS, page_shell(), NAV, card/grid/metric/heading/note
 padel/core/db.py     URL normalising + Alembic runner (upgrade at startup)
 padel/core/idle.py   online only (IDLE_MINUTES): idle tab -> /paused; lost connection -> reload
-padel/browser/       save_history.js: the browser script (bookmark) that saves a whole match history
+padel/browser/       save_history.js: the browser script (bookmark) that collects a whole match history;
+                     receive_history.js: takes it from the MijnKNLTB tab on the Import page
 padel/pages/*.py     one page each, exposing render() (15 pages; scouting.py = groups)
 padel/migrations/    Alembic env.py + versions/
 tests/               logic tests, test_migrations.py, test_app.py (NiceGUI user fixture),
@@ -189,13 +190,24 @@ loader in `db.py` → use it.
   the current season.
 - **The browser script** (`padel/browser/save_history.js`, offered on the Import page as a bookmark and
   as plain script) runs in the user's own browser on the match history page: it clicks through every
-  season and page at a calm pace (1.5-3 s) and downloads one file, one `<section class="padel-app-season"
+  season and page at a calm pace (1.5-3 s) and makes one file, one `<section class="padel-app-season"
   data-season=…>` with a copy of `<main>` per season. `parser.parse_file` turns it into one page per
   season. It reads only the page (no token, no API), so the app still never contacts MijnKNLTB. The
-  bookmark is the script on one line (`browser.bookmarklet()`): no `//` comments after code, no `%`;
-  `tests/test_history_page.py` checks both with node when it is installed. Selectors it relies on:
+  bookmark is the script on one line (`browser.bookmarklet(app_url)`): every statement ends with `;` or `}`,
+  no `%`; `tests/test_history_page.py` checks both with node when it is installed. Selectors it relies on:
   `main h3` in a `div.rounded-xl` card, `button[aria-label="Next Page"|"First Page"]`, season buttons
-  in `main li` (the chosen one `.bg-white`).
+  in `main li` (the chosen one `.bg-white`; hidden on a phone, but there), "N gespeeld" in a `main dd`.
+  An empty list means "still loading", except for a season without matches (`settled`).
+- **Sending instead of downloading.** "Send to padel app" opens `/import?from=knltb` at the address the script
+  was copied from (`const APP`, filled in by `browser.script(app_url)`; the browser is asked for it, because
+  behind Google's sign-in the server does not know it). `receive_history.js` then posts `ready` to the
+  MijnKNLTB tab (`window.opener.postMessage`), gets the file and gives it to the uploader, so it takes the
+  same route as an upload and nothing is stored before Import is tapped. Both sides check the other's
+  origin; keep it that way. It needs the link between the two tabs: a `Cross-Origin-Opener-Policy` on
+  MijnKNLTB or on the app would cut it, and then "Download file" is the way. Never put the matches in a URL.
+- **Testing the browser script without the site:** serve a page with the fixture's markup at the real
+  address with Playwright's `route()`, run `browser.bookmarklet("http://localhost:8081")` on it at 390 px, and
+  let the list be slow and empty while it loads.
 - **No member numbers on the match history page** (only the owner's, in the header). Players carry
   their profile id (`players.profile_id`). `importer.resolve_players` finds the stored player by profile id,
   else by name (closest last rating among namesakes; never one with another profile id or member

@@ -51,7 +51,7 @@ The hub's `run_all.py` starts it too.
 pytest
 ```
 
-About 290 tests (a few more with Postgres): the parser, rating formula, importer and metrics against
+About 300 tests (a few more with Postgres): the parser, rating formula, importer and metrics against
 saved pages with made-up players, the database migrations, and a smoke test of every page (NiceGUI's
 `user` fixture, no browser needed).
 To run the migration tests against Postgres as well, point `TEST_POSTGRES_URL` at an **empty
@@ -108,23 +108,29 @@ automatically at startup, on SQLite and Postgres, so there is nothing to do by h
 
 ## Importing data
 
-1. On MijnKNLTB (profiel.knltb.nl) open a player's **Wedstrijdgeschiedenis** (match history), or
-   your own from the menu.
-2. Choose **Padel** and the season, and wait until the matches appear.
-3. Save with Ctrl+S → "Webpage, Complete" and upload the `.html` on the **Import** page.
-   The list shows 10 matches a page and only the page on screen is saved: click each page number
-   below the list, save that page too, and upload the pages together. Pages of the same player and
-   season are put together into one; the preview says when a page is missing.
+**With the bookmark, on a phone or a PC.** Once: copy the bookmark on the **Import** page ("Every season
+and page in one go") and make a Chrome bookmark of it, named `psave`. Copy it from the online app if you
+want to use it on your phone: it sends to the app it was copied from. Then, for every player:
 
-   Quicker: the **Import** page has a bookmark to copy ("Save every season and page in one go"). Put
-   it in Chrome's bookmarks bar, open a match history and click it: it goes through every season and
-   page at a calm pace (a few seconds a page) and downloads one file, which the Import page splits
-   into one line per season. It runs in your browser and only reads the page, so the app itself still
-   never contacts MijnKNLTB. Pages saved from the old **Rating** tab (with the **Dubbel** list
-   opened) and its bare `RatingMatchList` fragment still work; the app tells the layouts apart.
-4. Check the preview, then confirm. Each file is one line: player, season, matches, how many are
-   new and whether every check passed. It opens to the full validation report, and opens by itself
-   when something needs a look.
+1. Open the player's **Wedstrijdgeschiedenis** (match history) on MijnKNLTB (profiel.knltb.nl), **Padel** tab.
+2. Start the bookmark. On a PC, click it. On an Android phone, tap the address bar, type `psave` and tap the
+   suggestion with the star (Chrome does not run it from the bookmarks menu). It goes through every season
+   and page at a calm pace (a few seconds a page).
+3. Tap **Send to padel app**: the Import page opens with one line per season. **Download file** gives the same
+   as a file to upload yourself, for when sending does not work.
+4. Check the preview, then confirm. Each line is one season: player, season, matches, how many are new and
+   whether every check passed. It opens to the full validation report, and opens by itself when something
+   needs a look.
+
+It runs in your own browser, only reads the page and sends the matches to your own app, when you tap the
+button. The app itself still never contacts MijnKNLTB.
+
+**By hand, on a PC.** Choose **Padel** and the season, wait until the matches appear, save with Ctrl+S →
+"Webpage, Complete" and upload the `.html` on the **Import** page. The list shows 10 matches a page and only
+the page on screen is saved: click each page number below the list, save that page too, and upload the pages
+together. Pages of the same player and season are put together into one; the preview says when a page is
+missing. Pages saved from the old **Rating** tab (with the **Dubbel** list opened) and its bare
+`RatingMatchList` fragment still work; the app tells the layouts apart.
 
 Importing is idempotent. A match that appears on several players' pages is stored once, and
 annotations (side, notes, exclusions, genders) are never touched by an import.

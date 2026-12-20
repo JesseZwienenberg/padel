@@ -1,20 +1,28 @@
-// Padel app: save a whole match history in one go.
+// Padel app: collect a whole match history in one go.
 // Run it on a match history page of profiel.knltb.nl (Wedstrijdgeschiedenis, Padel tab): yours or another
-// player's. It clicks through every season and every page the way you would, at a calm pace, and then
-// downloads one .html file with all of them. Upload that file on the app's Import page.
-// It only reads what the page shows; it sends nothing anywhere and does not use your login itself.
+// player's. It clicks through every season and every page the way you would, at a calm pace, and then offers
+// two buttons: send the matches to your own padel app (its Import page opens with them), or download them as
+// one .html file to upload there.
+// It only reads what the page shows and does not use your login itself. Nothing leaves the page until you
+// tap one of the buttons, and "send" only goes to your own app (APP); receive_history.js is the other half.
 (async () => {
+  const APP = '';      // your app's address, filled in when you copy this on the Import page
   const opts = window.padelAppOptions || {};
   const pause = () => new Promise(r => setTimeout(r, opts.fast ? 300 : 1500 + Math.random() * 1500));
   const wait = ms => new Promise(r => setTimeout(r, ms));
 
+  const previous = document.getElementById('padel-app-box');
+  if (previous && previous.dataset.busy) return;       // still running: a second tap changes nothing
+  if (previous) previous.remove();
   const box = document.createElement('div');
+  box.id = 'padel-app-box';
+  box.dataset.busy = 'yes';
   box.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:99999;max-width:340px;padding:12px 14px;'
     + 'border-radius:10px;background:#1e1b4b;color:#fff;font:14px/1.4 system-ui,sans-serif;'
     + 'box-shadow:0 6px 24px rgba(0,0,0,.3)';
   document.body.appendChild(box);
   const say = text => { box.textContent = 'Padel app · ' + text; };
-  const done = text => { say(text); setTimeout(() => box.remove(), 15000); };
+  const done = text => { delete box.dataset.busy; say(text); setTimeout(() => box.remove(), 15000); };
 
   if (!/wedstrijdgeschiedenis/i.test(location.pathname)) {
     return done('Open a match history page first (Wedstrijdgeschiedenis, Padel tab), then run this again.');
@@ -29,6 +37,8 @@
     .filter(c => c && c.querySelectorAll('ol').length >= 2);
   const signature = () => cards().map(c => c.textContent.replace(/\s+/g, ' ').trim()).join('|');
   const button = label => document.querySelector(`main button[aria-label="${label}"]`);
+  const pastFirstPage = () => Boolean(button('First Page') && !button('First Page').disabled);
+  // (on a phone the season buttons are there but hidden: the page shows a menu instead)
   const seasonButtons = () => [...document.querySelectorAll('main li button')]
     .filter(b => /^\s*Seizoen\s+\d{4}/.test(b.textContent));
   const activeSeason = () => {
@@ -37,14 +47,19 @@
     const span = [...document.querySelectorAll('main span.bg-white')].find(s => /Seizoen\s+\d{4}/.test(s.textContent));
     return ((li || span || {}).textContent || '').trim();
   };
+  // the header's number of matches in the season on screen ("24 gespeeld"); 0 when it is not there
+  const played = () => parseInt(([...document.querySelectorAll('main dd')]
+    .find(d => /gespeeld/.test(d.textContent)) || {}).textContent, 10) || 0;
 
-  // wait until the list shows something else than `before`, then until it stops changing
-  async function settled(before, timeout = 20000) {
+  // Wait until the list shows something else than `before`, and then until it stops changing. An empty list
+  // is usually one that is still loading (a slow phone connection): it only counts after a while, for a
+  // season that may have no matches or a page number that this season does not have.
+  async function settled(before, mayBeEmpty = false) {
     const start = Date.now();
-    while (Date.now() - start < timeout) {
+    while (Date.now() - start < 30000) {
       await wait(300);
       const now = signature();
-      if (now !== before) {
+      if (now ? now !== before : mayBeEmpty && (pastFirstPage() || !played()) && Date.now() - start > 6000) {
         await wait(600);
         if (signature() === now) return true;
       }
@@ -53,11 +68,10 @@
   }
 
   async function allPages(label) {
-    const first = button('First Page');
-    if (first && !first.disabled) {
+    if (pastFirstPage()) {
       const before = signature();
-      first.click();
-      await settled(before);
+      button('First Page').click();
+      if (!await settled(before) && pastFirstPage()) throw new Error(`page 1 of ${label} did not load`);
       await pause();
     }
     const found = cards().map(c => c.outerHTML);
@@ -87,7 +101,51 @@
     return main.outerHTML;
   }
 
+  // What to do with the result, `file` = {name, html}. The buttons stay until you close the box, so a tab
+  // that did not open or a file that got lost costs one tap, not another round through the pages.
+  function offer(file, text) {
+    say(text);
+    const add = (parent, label, style, onTap) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      b.style.cssText = 'border:0;border-radius:8px;font:600 14px/1.2 system-ui,sans-serif;cursor:pointer;' + style;
+      b.onclick = onTap;
+      parent.prepend(b);
+    };
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;margin-top:10px';
+    add(row, 'Download file', 'padding:10px 12px;background:rgba(255,255,255,.16);color:#fff', () => download(file));
+    if (APP) add(row, 'Send to padel app', 'padding:10px 12px;background:#c8f04a;color:#1e1b4b', () => send(file));
+    add(box, '✕', 'float:right;margin:-6px -8px 4px 8px;padding:8px 10px;background:transparent;color:#fff', () => box.remove());
+    box.appendChild(row);
+  }
+
+  function download(file) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([file.html], { type: 'text/html' }));
+    a.download = file.name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    offer(file, 'downloaded. Upload the file on the Import page of the app.');
+  }
+
+  // Opens the app's Import page in a new tab. That page says when it is ready (it may have to start up, or
+  // ask you to sign in) and then gets the file. Only that tab, and only while it shows your own app.
+  let appTab = null;
+  function send(file) {
+    appTab = window.open(APP + '/import?from=knltb', '_blank');
+    offer(file, appTab ? 'opening the app… If no matches show up there, come back here and send them again.'
+      : 'the browser blocked the new tab. Allow pop-ups for this site and send again, or download the file.');
+  }
+
+  let awake = null;
   try {
+    // keep a phone's screen on meanwhile: with the screen off the page comes to a halt
+    try { awake = await navigator.wakeLock.request('screen'); } catch (err) { awake = null; }
+    say('looking for the matches…');
+    if (!signature()) await settled('', true);         // started before the page had loaded
     const start = activeSeason();
     const labels = seasonButtons().map(b => b.textContent.trim());
     if (!labels.length && start) labels.push(start);
@@ -100,7 +158,7 @@
         const before = signature();
         b.click();
         for (let i = 0; i < 60 && activeSeason() !== label; i++) await wait(300);
-        await settled(before, 8000);     // a season without matches does not change the list for long
+        if (!await settled(before, true) && signature()) throw new Error(`${label} did not load`);
         await pause();
       }
       say(`${label}: page 1…`);
@@ -112,8 +170,8 @@
       if (b) b.click();
     }
 
-    const owner = (document.querySelector('main h1.text-3xl') || {}).textContent;
-    const name = (owner ? owner.trim() : 'My') + ' padel history ' + new Date().toISOString().slice(0, 10);
+    const owner = ((document.querySelector('main h1.text-3xl') || {}).textContent || '').trim();
+    const name = (owner || 'My') + ' padel history ' + new Date().toISOString().slice(0, 10);
     const html = '<!DOCTYPE html>\n<!-- saved from url=' + location.href + ' -->\n'
       + '<html><head><meta charset="utf-8"><meta name="padel-app-export" content="1">'
       + '<link rel="canonical" href="' + location.href.split('?')[0] + '">'
@@ -121,15 +179,19 @@
     const matches = (html.match(/<h3/g) || []).length;
     window.padelAppResult = { seasons: labels, matches, bytes: html.length };
     if (opts.dryRun) return done(`dry run: ${labels.length} season(s), ${matches} matches.`);
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
-    a.download = name.replace(/[^\p{L}\p{N} ._-]/gu, '') + '.html';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    done(`saved ${matches} matches from ${labels.length} season(s). Upload the file on the Import page.`);
+    if (!matches) return done('no matches found here. Wait until the page shows them, then run this again.');
+    const file = { name: name.replace(/[^\p{L}\p{N} ._-]/gu, '') + '.html', html };
+    window.addEventListener('message', e => {
+      if (!appTab || e.source !== appTab || e.origin !== APP || !e.data || e.data.padelApp !== 'ready') return;
+      appTab.postMessage({ padelApp: 'matches', name: file.name, html: file.html }, APP);
+      offer(file, 'sent. Check the matches in the app and tap Import there.');
+    });
+    delete box.dataset.busy;
+    offer(file, `${owner || 'Your history'}: ${matches} matches in ${labels.length} season${labels.length > 1 ? 's' : ''}.`);
   } catch (err) {
     window.padelAppResult = { error: String(err) };
     done('stopped: ' + err.message + '. Reload the page and try again.');
+  } finally {
+    if (awake) awake.release();
   }
 })();

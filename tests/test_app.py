@@ -5,6 +5,7 @@ or an ERROR log; the dashboard shows the known numbers of the sample; and
 uploading the fixture on the Import page shows and stores the right match count.
 """
 import copy
+import re
 
 import pandas as pd
 import pytest
@@ -186,7 +187,7 @@ async def test_script_file_gives_a_line_per_season(empty_db, user: User, history
     Import page offers that script to copy."""
     from conftest import export_file, main_of
     await user.open("/import")
-    await user.should_see("Save every season and page in one go")
+    await user.should_see("Every season and page in one go, on phone or PC")
     await user.should_see(marker="copy-bookmarklet")
     data = export_file("https://profiel.knltb.nl/profiel/003FAKE00000002AAA/wedstrijdgeschiedenis?sport=Padel",
                        [("Seizoen 2026-2027", main_of(history_html)), ("Seizoen 2025-2026", main_of(history_html))])
@@ -195,6 +196,45 @@ async def test_script_file_gives_a_line_per_season(empty_db, user: User, history
     await user.should_see("olaf.html · 2026 - 2027", retries=100)
     await user.should_see("olaf.html · 2025 - 2026")
     await user.should_see("Import 2 seasons")
+
+
+@pytest.mark.parametrize("address,local", [("https://padel.example", False), ("http://localhost:8081", True)])
+async def test_copied_bookmark_sends_to_the_app_it_was_copied_from(empty_db, user: User, monkeypatch, address, local):
+    copied = []
+    monkeypatch.setattr(ui.clipboard, "write", copied.append)
+    user.javascript_rules[re.compile(r"window\.location\.origin")] = lambda _: address
+    await user.open("/import")
+    user.find(marker="copy-bookmarklet").click()
+    await user.should_see("Bookmark copied", retries=10)
+    user.find(marker="copy-script").click()
+    await user.should_see("Script copied", retries=10)
+    assert copied[0].startswith("javascript:") and not copied[1].startswith("javascript:")
+    assert all(f'const APP = "{address}";' in text for text in copied)
+    # copied on the PC itself it only works there, so that is said
+    assert all(("for your phone, copy it from the online app" in m) == local for m in user.notify.messages)
+
+
+async def test_matches_sent_by_the_bookmark(empty_db, user: User, history_html):
+    """'Send to padel app' opens /import?from=knltb: it waits for the matches, shows them, and is a normal
+    Import page again after the import."""
+    from conftest import export_file, main_of
+    await user.open("/import?from=knltb")
+    await user.should_see("Waiting for the matches from the MijnKNLTB tab")
+    data = export_file("https://profiel.knltb.nl/profiel/003FAKE00000002AAA/wedstrijdgeschiedenis?sport=Padel",
+                       [("Seizoen 2026-2027", main_of(history_html))])
+    upload = next(iter(user.find(kind=ui.upload).elements))
+    await upload.handle_uploads([ui.upload.SmallFileUpload("olaf.html", "text/html", data.encode())])
+    await user.should_see("6 matches (1 walkovers) · 6 new", retries=100)
+    await user.should_not_see("Waiting for the matches")
+    user.find(marker="import-button").click()
+    await user.should_see("olaf.html: 6 new matches")
+    await user.should_not_see("Waiting for the matches")
+
+
+async def test_import_page_does_not_wait_when_you_open_it_yourself(empty_db, user: User):
+    await user.open("/import")
+    await user.should_see("Nothing imported yet.")
+    await user.should_not_see("Waiting for the matches")
 
 
 def test_uploaded_pages_are_put_together(history_page):
