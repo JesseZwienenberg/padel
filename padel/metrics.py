@@ -1367,7 +1367,7 @@ def roster_table(roster: list[dict], ids: list[int | None], roster_at, known: pd
             matches of theirs arrived through someone else's page since) or "imported".
     rating_use: the rating to calculate with: the one on the page, unless the database has a rating
             from a match on or after the day the page was imported.
-    page_url: their rating page when the database knows their profile, else their page inside the
+    page_url: their match history when the database knows their profile, else their page inside the
             tournament (from there their profile is one click). Links to open by hand only.
     """
     cols = ["team", "slot", "seed", "status", "player", "player_id", "club", "rating_listed", "rating_now",
@@ -1461,25 +1461,26 @@ def head_to_head_records(my_table: pd.DataFrame, player_ids) -> pd.DataFrame:
 
 # ------------------------------------------------------------------ imported pages
 
-RATING_PAGE_URL = "https://mijnknltb.toernooi.nl/player-profile/{guid}/Rating"      # the old Rating tab
 HISTORY_PAGE_URL = "https://profiel.knltb.nl/profiel/{id}/wedstrijdgeschiedenis?sport=Padel"
+OWN_HISTORY_URL = "https://profiel.knltb.nl/wedstrijdgeschiedenis?sport=Padel"
 
 
-def rating_page_url(profile_id, profile_guid) -> str | None:
-    """The player's match history page when their profile id is known, else their old Rating tab."""
+def rating_page_url(profile_id, me: bool = False) -> str | None:
+    """The player's match history page on profiel.knltb.nl: by their profile id, or your own (your own
+    page shows no profile id for you). None when neither: the old Rating tab on MijnKNLTB has no
+    ratings any more, and without the profile id there is no address to link to."""
     if isinstance(profile_id, str) and profile_id:
         return HISTORY_PAGE_URL.format(id=profile_id)
-    if isinstance(profile_guid, str) and profile_guid:
-        return RATING_PAGE_URL.format(guid=profile_guid)
-    return None
+    return OWN_HISTORY_URL if me else None
 
 
 def import_freshness(seasons: pd.DataFrame, imports: pd.DataFrame, raw: pd.DataFrame, orders: dict,
-                     players: pd.DataFrame) -> pd.DataFrame:
+                     players: pd.DataFrame, me_id=None) -> pd.DataFrame:
     """One row per imported player and season, oldest import first: when the page was imported, the
     player's last match on it, and how many newer matches of theirs arrived through other players'
-    pages since (`newer_elsewhere` > 0 = the page is out of date). `page_url` is the player's rating
-    page on MijnKNLTB, for opening by hand; the app itself never contacts that site.
+    pages since (`newer_elsewhere` > 0 = the page is out of date). `page_url` is the player's match
+    history on profiel.knltb.nl (`rating_page_url`; `me_id`: yours), for opening by hand; the app itself
+    never contacts that site.
     """
     cols = ["player_id", "player", "season", "imported_at", "last_match", "n_matches", "end_rating",
             "level", "next_level", "newer_elsewhere", "newest_match", "page_url"]
@@ -1510,7 +1511,7 @@ def import_freshness(seasons: pd.DataFrame, imports: pd.DataFrame, raw: pd.DataF
             # only the newest imported season of a player can be "behind"
             "newer_elsewhere": int(len(newer)) if latest_season else 0,
             "newest_match": pd.Timestamp(newer["date"].max()) if latest_season and len(newer) else pd.NaT,
-            "page_url": rating_page_url(p.get("profile_id"), p.get("profile_guid")),
+            "page_url": rating_page_url(p.get("profile_id"), me_id is not None and r.player_id == me_id),
         })
     out = pd.DataFrame(rows, columns=cols)
     return out.sort_values(["imported_at", "player"], na_position="first").reset_index(drop=True)

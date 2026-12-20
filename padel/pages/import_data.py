@@ -291,14 +291,14 @@ _FRESH_FORMATS = {"imported_at": "date", "last_match": "date", "newest_match": "
 _FRESH_LABELS = {"player": "Player", "imported_at": "Imported on", "last_match": "Last match on page",
                  "newest_match": "Newest match elsewhere", "newer_elsewhere": "Newer elsewhere",
                  "end_rating": "End rating", "n_matches": "Matches (header)", "level": "Level",
-                 "next_level": "Next year's level", "page_url": "MijnKNLTB"}
+                 "next_level": "Next year's level", "page_url": "KNLTB"}
 
 
 def _page_links(t):
-    """A plain link to the player's rating page: you open and save it yourself, the app never contacts the site."""
+    """A plain link to the player's match history: you open it yourself, the app never contacts the site."""
     t.add_slot("body-cell-page_url", """
         <q-td :props="props"><a v-if="props.value" class="ph-link" :href="props.value" target="_blank"
-          rel="noopener noreferrer">rating page ↗</a></q-td>""")
+          rel="noopener noreferrer">match history ↗</a></q-td>""")
     return t
 
 
@@ -309,7 +309,7 @@ def _overview(c: kit.Ctx) -> None:
     if c.seasons.empty:
         ui.label("Nothing imported yet.").classes("ph-muted text-sm")
         return
-    fresh = metrics.import_freshness(c.seasons, c.imports, c.raw, c.orders, c.players)
+    fresh = metrics.import_freshness(c.seasons, c.imports, c.raw, c.orders, c.players, c.me_id)
     stale = metrics.stale_pages(fresh)
     if len(stale):
         n = len(stale)
