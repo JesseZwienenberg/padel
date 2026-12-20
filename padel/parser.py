@@ -140,6 +140,7 @@ class ParsedPage:
     page_no: int = 1                      # match history: which page of the list (10 matches a page) ...
     page_count: int = 1                   # ... of how many
     page_numbers: list[int] = field(default_factory=lambda: [1])   # the pages in this file (or files, merged)
+    league_own_rating: bool = False       # match history: league matches show the league's own rating (old pages)
     level: int | None = None
     next_level: int | None = None
     next_level_from: str | None = None
@@ -521,8 +522,8 @@ def _infer_fragment_owner(page: ParsedPage) -> None:
 def owner_view(page: ParsedPage, m: ParsedMatch) -> dict | None:
     """The owner's rating and change in one match, or None (walkover / owner not found)."""
     team = m.team1 if m.owner_team == 1 else m.team2 if m.owner_team == 2 else None
-    if team is None or (page.layout == "history" and m.event_type == "league"):
-        return None     # a league match on the match history page shows the rating the league uses
+    if team is None or (page.layout == "history" and m.event_type == "league" and page.league_own_rating):
+        return None     # on an old match history page a league match shows the rating the league uses
     me = None
     for p in team:
         if page.member_no and p.member_no == page.member_no:
@@ -734,20 +735,45 @@ def _history_owner_player(page: ParsedPage, m: ParsedMatch) -> ParsedPlayer | No
     return next((p for p in team if page.owner_name and p.name.lower() == page.owner_name.lower()), None)
 
 
+def _league_shows_own_rating(page: ParsedPage) -> bool:
+    """Whether the league matches on this match history page show the league's own rating instead of the
+    owner's running one. Pages saved before KNLTB took the rating processing over (December 2026) did:
+    a league match showed the rating from before the season, and its change did not count in the
+    running rating either. Since then a league match is in the running rating like any other.
+
+    Told by the changes the page shows (all of them on your own page, the viewer's on another's): a
+    league match whose rating is not the previous match's rating plus that match's shown change does
+    not continue the chain. Without such evidence the league matches count (the current site).
+    """
+    rated = [(m, me.rating) for m in reversed(page.matches)         # oldest first
+             if not m.walkover and (me := _history_owner_player(page, m)) is not None and me.rating is not None]
+    fits = misfits = 0
+    for (prev, before), (m, rating) in zip(rated, rated[1:]):
+        if m.event_type != "league" or prev.reported_change is None or prev.change_derived:
+            continue
+        if abs(before + prev.reported_change - rating) <= 0.00015:
+            fits += 1
+        else:
+            misfits += 1
+    return misfits > fits
+
+
 def _derive_owner_changes(page: ParsedPage) -> None:
     """Fill in the owner's change where the page shows none: the owner's rating before the next rated
     match (in page order, oldest first) minus the rating before this one. Ratings are shown to 4
     decimals, so a worked-out change can be 0.0001 off the site's own number.
 
-    Left out: walkovers, matches without ratings (not rated yet) and league matches, which show the
-    rating the league uses (on the author's page the one from before the season), not the running one.
-    The newest rated match gets no change: the header's current rating was seen to lag behind the
-    matches, so it cannot be used. A later page, with the next match, fills it in.
+    Left out: walkovers, matches without ratings (not rated yet) and, on an old page, league matches,
+    which showed the rating the league uses (`_league_shows_own_rating`). The newest rated match gets
+    no change: the header's current rating was seen to lag behind the matches, so it cannot be used. A
+    later page, with the next match, fills it in.
     """
+    page.league_own_rating = _league_shows_own_rating(page)
     chain = []      # (match, owner's rating before it), oldest first
     for m in reversed(page.matches):
         me = _history_owner_player(page, m)
-        if not m.walkover and m.event_type != "league" and me is not None and me.rating is not None:
+        if (not m.walkover and not (m.event_type == "league" and page.league_own_rating)
+                and me is not None and me.rating is not None):
             chain.append((m, me.rating))
     for i, (m, before) in enumerate(chain[:-1]):
         after = chain[i + 1][1]

@@ -60,10 +60,13 @@ The app is online (Cloud Run + Neon, behind Google sign-in); see README. `REVIEW
 - **The browser script depends on the page's markup** (card and button selectors, see CLAUDE.md). If
   the site changes, it stops with a message in the corner of the page; fix the selectors in
   `padel/browser/save_history.js`.
-- **League matches** show the league's own rating for each player (the author's rating from before the
-  season, 0.24 above the one in his tournament matches), and their change is not in the
-  running rating of the tournament matches that follow. They are stored with those ratings, so a
-  rating-over-time chart jumps at league matches. Their change is only known for the logged-in player.
+- **League matches on old pages.** Until KNLTB took the ratings over (December 2026) a league match
+  showed the league's own rating (the author's from before the season, 0.24 above his tournament
+  matches) and its change was not in the running rating. Now it is in the chain like any other. The
+  parser tells the two apart by the shown changes (`parser._league_shows_own_rating`). League matches
+  imported from old pages are stored with the old league rating, so a rating chart can jump there.
+- **KNLTB recalculated the ratings** when it took them over: a re-import shows other ratings for
+  matches already stored, and an import only fills in missing ratings, never replaces stored ones.
 - **The header's current rating lags**: on the author's page it was 0.0268 behind his matches (on the
   other page it matched). It is shown as "End rating" info, never used for a change.
 - **Worked-out changes** (match history page) follow the page order within a day; a wrong order or a

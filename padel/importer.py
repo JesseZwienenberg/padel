@@ -178,12 +178,14 @@ def validate(page: ParsedPage, season: str | None = None, formula_from: str | No
         detail = (f"The page shows rating changes only for the logged-in player ({shown} here); {derived} "
                   f"were worked out from {who}'s rating before the next match.")
         if unknown:
-            detail += (f" {len(unknown)} without a known change (not rated yet, the newest rated match, or a "
-                       "league match, which shows the league's own rating): a later page fills it in.")
+            detail += (f" {len(unknown)} without a known change (not rated yet, the newest rated match"
+                       + (", or a league match, which shows the league's own rating on this page"
+                          if page.league_own_rating else "") + "): a later page fills it in.")
         add("Rating changes", "info", detail,
             [{"date": m.date.isoformat(), "event": m.event_name, "round": m.round, "score": m.score_text,
               "why": "not rated yet" if all(p.rating is None for p in m.players)
-              else "league match" if m.event_type == "league" else "newest rated match"}
+              else "league match" if m.event_type == "league" and page.league_own_rating
+              else "newest rated match"}
              for m in unknown])
         if page.page_count > len(page.page_numbers):
             missing = sorted(set(range(1, page.page_count + 1)) - set(page.page_numbers))

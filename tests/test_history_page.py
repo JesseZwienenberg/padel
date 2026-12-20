@@ -260,9 +260,42 @@ def test_league_match(own_history_page):
     m = own_history_page.matches[7]
     assert (m.event_type, m.event_name, m.draw, m.round, m.match_code) == (
         "league", "Wintercompetitie Padel 2026/2027", "3e klasse", "", "4")
-    # the league shows its own rating for you (5.4124), not the one of your tournament matches (5.17)
+    # saved before KNLTB took the ratings over: the league showed its own rating for you (5.4124), not the
+    # one of your tournament matches (5.17), and the shown changes say so
     assert parser._history_owner_player(own_history_page, m).rating == 5.4124
+    assert own_history_page.league_own_rating
     assert parser.owner_view(own_history_page, m) is None       # so it is left out of the chain check
+
+
+def league_in_the_running_rating(page):
+    """The page as the site shows it now: a league match carries the running rating (and its change
+    counts), so every later rating moves with the league matches' changes."""
+    page = copy.deepcopy(page)
+    moved, prev = 0.0, None             # the league matches' changes so far; the match before
+    for m in reversed(page.matches):                            # oldest first
+        me = parser._history_owner_player(page, m)
+        if me is None or me.rating is None:
+            continue
+        if m.event_type == "league":
+            me.rating = round(prev[0] + prev[1], 4)             # the rating the match before led to
+            moved += m.reported_change
+        else:
+            me.rating = round(me.rating + moved, 4)
+        prev = (me.rating, m.reported_change)
+    page.season.end_rating = round(page.season.end_rating + moved, 4)
+    parser._derive_owner_changes(page)
+    return page
+
+
+def test_league_matches_in_the_running_rating(own_history_page):
+    """The current site: league matches count like any other, so the chain, start and end fit."""
+    page = league_in_the_running_rating(own_history_page)
+    assert not page.league_own_rating
+    league = [m for m in page.matches if m.event_type == "league"]
+    assert len(league) == 2 and all(parser.owner_view(page, m) is not None for m in league)
+    rep = importer.validate(page)
+    assert status(rep, "Rating chain") == "ok" and "All 9 rated" in detail(rep, "Rating chain")
+    assert "league match" not in detail(rep, "Rating changes")
 
 
 def test_own_page_report(own_history_page):
@@ -275,8 +308,9 @@ def test_own_page_report(own_history_page):
     assert "Owner" not in [c["name"] for c in rep["checks"]]
 
 
-def test_league_matches_are_not_worked_out(history_page):
-    """On someone else's page a league match keeps its change unknown: its rating is the league's own."""
+def test_league_match_on_someone_elses_page(history_page, monkeypatch):
+    """On someone else's page, with no shown change saying otherwise, a league match is in the running
+    rating (the current site): its change is worked out like any other."""
     page = copy.deepcopy(history_page)
     m = page.matches[3]                       # 28-11 win, worked out as -0.1084
     m.event_type = "league"
@@ -284,8 +318,16 @@ def test_league_matches_are_not_worked_out(history_page):
         if x.change_derived:
             x.reported_change, x.change_derived = None, False
     parser._derive_owner_changes(page)
+    assert not page.league_own_rating
+    assert m.reported_change == -0.1084 and m.change_derived
+    # on a page whose league matches show the league's own rating, it is left out and the chain runs past it
+    for x in page.matches:
+        if x.change_derived:
+            x.reported_change, x.change_derived = None, False
+    monkeypatch.setattr(parser, "_league_shows_own_rating", lambda _page: True)
+    parser._derive_owner_changes(page)
+    assert page.league_own_rating
     assert m.reported_change is None
-    # the matches around it chain past it: 24-11 now runs to the 28-11 loss (6.8743 -> 6.7659)
     assert page.matches[5].reported_change == -0.1084 and page.matches[2].reported_change == 0.1248
 
 
