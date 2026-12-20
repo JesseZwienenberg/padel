@@ -139,7 +139,7 @@ def _save_all_help() -> None:
         ui.markdown(SAVE_ALL_HELP).classes("text-sm")
         with ui.row().classes("items-center gap-3"):
             ui.button("Copy bookmark", icon="content_copy", on_click=lambda: _copy(
-                browser.bookmarklet, "Bookmark copied: paste it as the URL of a new bookmark.")).props(
+                browser.loader, "Bookmark copied: paste it as the URL of a new bookmark.")).props(
                 "unelevated rounded").mark("copy-bookmarklet")
             ui.button("Copy script", icon="code", on_click=lambda: _copy(
                 browser.script, "Script copied: paste it in the console (F12) on the match history page.")).props(

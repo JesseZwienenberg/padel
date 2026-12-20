@@ -389,8 +389,8 @@ def test_bookmarklet_is_one_line_of_script(app_url):
 def test_script_knows_the_address_of_the_app_it_was_copied_from():
     from padel import browser
     for make in (browser.script, browser.bookmarklet):
-        assert 'const APP = "https://padel.example";' in make("https://padel.example")
-        assert "const APP = '';" in make()          # no address: only the download is offered
+        assert 'const APP = "https://padel.example" ||' in make("https://padel.example")
+        assert "const APP = '' ||" in make()        # no address: the loader's, else only the download is offered
 
 
 def test_both_halves_of_sending_speak_the_same_language():
@@ -418,3 +418,32 @@ def test_started_on_the_dashboard_the_script_offers_the_full_list():
     assert "'Open all matches'" in s and "start the bookmark (psave) again there" in s
     assert "'/wedstrijdgeschiedenis'" in s and "searchParams.set('sport', 'Padel')" in s
     assert "const site = 'https://profiel.knltb.nl';" in s and f"https://{parser.HISTORY_HOST}" == "https://profiel.knltb.nl"
+
+
+def test_the_bookmark_is_short_and_loads_exactly_this_script(monkeypatch):
+    """Chrome on Android does not run a long bookmark (7,800 characters did nothing, 300 worked)."""
+    import base64
+    import hashlib
+    from padel import browser
+    sha = "a" * 40
+    b = browser.loader("https://padel.example", sha)
+    assert b.startswith("javascript:(()=>{") and len(b) < 600 and "\n" not in b and "%" not in b
+    node_check(b[len("javascript:"):])
+    assert 'window.padelAppOptions={app:"https://padel.example"};' in b
+    assert f'"https://cdn.jsdelivr.net/gh/JesseZwienenberg/padel@{sha}/padel/browser/save_history.js"' in b
+    digest = base64.b64encode(hashlib.sha384(browser.SCRIPT_FILE.read_bytes()).digest()).decode()
+    assert f's.integrity="sha384-{digest}";s.crossOrigin="anonymous";' in b
+    assert "s.onerror=()=>alert(" in b                   # blocked by the site: it says so instead of doing nothing
+    # the deployed commit comes from the environment; without one (on a PC) it loads main, unchecked
+    monkeypatch.setenv("PADEL_COMMIT", sha)
+    assert browser.loader("https://padel.example") == b
+    monkeypatch.delenv("PADEL_COMMIT")
+    local = browser.loader("http://localhost:8081")
+    assert "@main/padel/browser/save_history.js" in local and "integrity" not in local
+
+
+def test_the_loaded_script_takes_the_address_from_the_bookmark():
+    from padel import browser
+    s = browser.script()
+    assert "const APP = '' || (window.padelAppOptions || {}).app || '';" in s
+    assert "window.open(APP + '/import?from=knltb'" in s            # sends only to that address

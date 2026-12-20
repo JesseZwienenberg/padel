@@ -5,8 +5,10 @@
 // one .html file to upload there.
 // It only reads what the page shows and does not use your login itself. Nothing leaves the page until you
 // tap one of the buttons, and "send" only goes to your own app (APP); receive_history.js is the other half.
+// The bookmark is a short loader that runs this file (browser.loader: Chrome on Android does not run a long
+// bookmark) and passes the app's address in padelAppOptions.app; a copied script has it filled in here.
 (async () => {
-  const APP = '';      // your app's address, filled in when you copy this on the Import page
+  const APP = '' || (window.padelAppOptions || {}).app || '';
   const opts = window.padelAppOptions || {};
   const pause = () => new Promise(r => setTimeout(r, opts.fast ? 300 : 1500 + Math.random() * 1500));
   const wait = ms => new Promise(r => setTimeout(r, ms));

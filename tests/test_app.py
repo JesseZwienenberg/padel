@@ -209,7 +209,8 @@ async def test_copied_bookmark_sends_to_the_app_it_was_copied_from(empty_db, use
     user.find(marker="copy-script").click()
     await user.should_see("Script copied", retries=10)
     assert copied[0].startswith("javascript:") and not copied[1].startswith("javascript:")
-    assert all(f'const APP = "{address}";' in text for text in copied)
+    assert f'window.padelAppOptions={{app:"{address}"}};' in copied[0]     # the short bookmark
+    assert f'const APP = "{address}" ||' in copied[1]                      # the whole script
     # copied on the PC itself it only works there, so that is said
     assert all(("for your phone, copy it from the online app" in m) == local for m in user.notify.messages)
 
