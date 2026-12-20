@@ -181,8 +181,11 @@ loader in `db.py` → use it.
   still supported, as is its bare fragment). It shows a rating change only next to the logged-in player
   (none shown = 0): that one is used (turned to the owner's side); the owner's other changes are worked
   out from the owner's rating before the next match, in page order (`ParsedMatch.change_derived`). Never
-  from the header's current rating (it lags behind the matches) and never across league matches (they
-  show the league's own rating; `owner_view` skips them too). Your own page has no name/member number
+  from the header's current rating (it lags behind the matches). League matches are in the chain like
+  any other, except on pages saved before KNLTB took the ratings over (December 2026): there they showed
+  the league's own rating and their change was not in the running one. `_league_shows_own_rating` tells
+  them apart by the shown changes and sets `ParsedPage.league_own_rating`; then `owner_view` and the
+  worked-out changes skip them. Your own page has no name/member number
   line: the owner is the player without a link in every match. The list shows 10 matches a page and
   only the page on screen is saved: the Import page puts pages of one player and season together
   (`parser.merge_history_pages`, `history_key`). A match not rated yet has no ratings; a later import
@@ -192,9 +195,15 @@ loader in `db.py` → use it.
   as plain script) runs in the user's own browser on the match history page: it clicks through every
   season and page at a calm pace (1.5-3 s) and makes one file, one `<section class="padel-app-season"
   data-season=…>` with a copy of `<main>` per season. `parser.parse_file` turns it into one page per
-  season. It reads only the page (no token, no API), so the app still never contacts MijnKNLTB. The
-  bookmark is the script on one line (`browser.bookmarklet(app_url)`): every statement ends with `;` or `}`,
-  no `%`; `tests/test_history_page.py` checks both with node when it is installed. Selectors it relies on:
+  season. It reads only the page (no token, no API), so the app still never contacts the KNLTB site.
+  **Chrome on Android does not run a long bookmark** (7,800 characters did nothing, 490 ran; characters
+  were ruled out), so "Copy bookmark" gives `browser.loader(app_url)`: a short loader that sets
+  `window.padelAppOptions.app` and adds a `<script>` from jsDelivr (this public repository), pinned to
+  the deployed commit (`PADEL_COMMIT`, set by the deploy workflow) with an `integrity` hash of the file;
+  locally, without that variable, it loads `@main` unchecked. Its `onerror` says so in a pop-up (a site
+  that blocks outside scripts). The whole script (`browser.script`, "Copy script") is for the console;
+  `browser.bookmarklet(app_url)` is that script on one line, used by the browser tests: every statement
+  ends with `;` or `}`, no `%`; `tests/test_history_page.py` checks them with node when it is installed. Selectors it relies on:
   `main h3` in a `div.rounded-xl` card, `button[aria-label="Next Page"|"First Page"]`, season buttons
   in `main li` (the chosen one `.bg-white`; hidden on a phone, but there), "N gespeeld" in a `main dd`.
   An empty list means "still loading", except for a season without matches (`settled`).
