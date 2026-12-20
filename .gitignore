@@ -1,0 +1,20 @@
+# personal data: never commit
+/data/
+padel.db
+*.db
+.env
+# python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+*.egg-info/
+.idea/
+.nicegui/
+# saved MijnKNLTB pages hold other people's names and ratings: never commit one. Fixtures are made
+# with scripts/anonymise_page.py, which gives them this name.
+*.html
+*.htm
+*.mhtml
+*_files/
+!tests/fixtures/made_up_*.html

@@ -1,0 +1,59 @@
+"""Stats: averages, medians and totals over the chosen player's matches (all seasons, or those picked)."""
+from __future__ import annotations
+
+from nicegui import ui
+
+from padel import metrics
+from padel import ui as kit
+from padel.core import theme
+
+HELP = {"Performance rating": kit.PERF_HELP, "Player performance rating": kit.PLAYER_PERF_HELP,
+        "Team performance rating": kit.TEAM_PERF_HELP}
+
+
+def render() -> None:
+    c = kit.ctx()
+    with theme.page_shell("Stats", active="stats"):
+        if kit.no_data(c):
+            return
+
+        @ui.refreshable
+        def body() -> None:
+            pid, t = kit.perspective(c)
+            if t.empty:
+                kit.empty_selection()
+                return
+            _body(c, pid, t)
+
+        kit.perspective_bar(c, body.refresh)
+        body()
+
+
+def _body(c: kit.Ctx, pid: int, t) -> None:
+    ui.label("Ratings are at the start of each match. Averages are means, with the median below. With more "
+             "than one season imported, pick seasons at the top.").classes("ph-muted text-sm")
+    # where this player stands on each number among the leaderboard's players (only over all seasons:
+    # the leaderboard has no season filter, so with seasons picked the numbers would not match)
+    ranks = {}
+    if len(t) == len(c.table(pid)) and c.leaderboard_to_build(metrics.LEADERBOARD_MIN_MATCHES) <= 150:
+        board = metrics.filter_leaderboard(c.leaderboard(metrics.LEADERBOARD_MIN_MATCHES))
+        ranks = metrics.stat_ranks(board, pid)
+        if ranks:
+            with ui.row().classes("items-center gap-1"):
+                ui.label(f"The small rank under a number is the place among the {len(board)} players with "
+                         f"{metrics.LEADERBOARD_MIN_MATCHES} or more matches. See them on the").classes(
+                    "ph-muted text-sm")
+                ui.link("leaderboard", "/leaderboard").classes("ph-link text-sm")
+    items = metrics.stats(t)
+    for section in dict.fromkeys(i["section"] for i in items):
+        theme.heading(section)
+        with theme.grid():
+            for i in items:
+                if i["section"] == section:
+                    detail = i["detail"]
+                    if i["stat"] in ranks:
+                        rank, n, _col = ranks[i["stat"]]
+                        place = f"{metrics.ordinal(rank)} of {n}"
+                        detail = f"{detail} · {place}" if detail else place
+                    theme.metric(i["stat"], i["value"], detail, help=i["help"] or HELP.get(i["stat"]),
+                                 value_tone=i["tone"])

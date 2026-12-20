@@ -1,0 +1,320 @@
+import copy
+from datetime import date
+
+import pandas as pd
+import pytest
+
+import db
+import importer
+import metrics
+import rating
+
+
+def raw_match(mid, d, own, partner, opps, sets, winner, change, season="2025 - 2026", team=1):
+    """One raw row with player 1 (+ partner 2) on `team`, opponents 3 and 4."""
+    mine = {"p1": (1, "Me", own), "p2": (2, "Partner", partner)}
+    theirs = {"p1": (3, "Opp A", opps[0]), "p2": (4, "Opp B", opps[1])}
+    row = {"match_id": mid, "date": d, "season": season, "event_name": "Event", "draw": "HD5",
+           "round": "R1", "match_code": "", "event_type": "tournament", "location": "",
+           "duration_min": None, "sets": sets, "winner": winner, "reported_change": change,
+           "walkover": False, "source_order": mid}
+    for t, grp in ((team, mine), (3 - team, theirs)):
+        for p, (pid, name, r) in grp.items():
+            row[f"t{t}{p}_id"], row[f"t{t}{p}_name"] = pid, name
+            row[f"t{t}{p}_rating"], row[f"t{t}{p}_gender"] = r, None
+    return row
+
+
+@pytest.fixture()
+def sample_table(page, db_url):
+    with db.session_scope(db_url) as s:
+        res = importer.import_page(s, copy.deepcopy(page), "daan.html")
+        raw = db.load_matches_df(s)
+        orders = db.load_orders(s)
+        return raw, metrics.player_table(raw, res.owner_player_id, orders=orders[res.owner_player_id])
+
+
+def test_sample_table(sample_table):
+    raw, t = sample_table
+    assert len(raw) == 62 and len(t) == 58            # walkovers are not in the table
+    assert metrics.wl(t) == "34-24"
+    assert not t["mismatch"].any()
+    assert (t["gain"] - t["predicted_gain"]).abs().max() < 2e-4
+    # chronological and chained: every start rating is the previous rating_after
+    assert (t["own_rating"].iloc[1:].values - t["rating_after"].iloc[:-1].values).__abs__().max() < 1.5e-4
+    assert t["rating_after"].iloc[-1] == pytest.approx(5.7310, abs=1e-4)
+    assert t["own_rating"].iloc[0] == 6.3
+    assert t["gain"].sum() == pytest.approx(6.3 - 5.7310, abs=1e-3)
+
+
+def test_sample_row_values(sample_table):
+    _, t = sample_table
+    r = t[(t["date"] == "2026-10-18") & (t["partner"] == "Wout Roodborst")].iloc[0]
+    assert r["result"] == "W" and r["sets"] == "2-6 6-2 6-2"
+    assert (r["games_won"], r["games_lost"], r["game_diff"]) == (14, 10, 4)
+    assert r["three_setter"] and r["lost_first_set_but_won"]
+    assert r["gain"] == pytest.approx(0.0610) and r["rating_after"] == pytest.approx(5.7310)
+    assert r["team_avg"] == pytest.approx((5.7920 + 7.4109) / 2)
+    assert r["partner_minus_own"] == pytest.approx(7.4109 - 5.7920)
+    assert r["expected"] > 0.5 and not r["upset"]
+
+
+def test_super_tiebreak_columns(sample_table):
+    _, t = sample_table
+    won = t[(t["date"] == "2026-07-23") & (t["sets"] == "4-6 6-4 10-8")].iloc[0]
+    assert won["super_tiebreak_won"] and not won["super_tiebreak_lost"]
+    assert (won["games_won"], won["games_lost"]) == (11, 10)     # 4+6+1 vs 6+4+0
+    assert won["lost_first_set_but_won"] and won["tiebreaks_won"] == 0
+    lost = t[(t["date"] == "2026-06-12")].iloc[0]
+    assert lost["sets"] == "6-3 6-7 8-10" and lost["super_tiebreak_lost"]
+    assert lost["tiebreaks_lost"] == 1 and lost["gain"] == 0
+
+
+def test_clamp_and_break_even():
+    # favourites (us) win narrowly: nobody's rating moves, but we underperformed
+    raw = pd.DataFrame([raw_match(1, date(2026, 3, 1), 4.0, 4.0, (7.0, 7.0), [(7, 6), (7, 6)], 1, 0.0)])
+    r = metrics.player_table(raw, 1).iloc[0]
+    assert r["gain"] == 0 and r["predicted_gain"] == 0 and not r["mismatch"]
+    assert r["performance"] < 0 and r["clamp_effect"] == pytest.approx(r["performance"])
+    assert r["break_even_margin"] > 2
+    # the same match seen by an underdog who lost: a good loss that earned nothing
+    o = metrics.player_table(raw, 3).iloc[0]
+    assert o["result"] == "L" and o["gain"] == 0
+    assert o["clamp_effect"] > 0 and o["clamp_effect"] == pytest.approx(o["performance"])
+    assert not o["bad_loss"]
+    assert list(metrics.apply_preset(metrics.player_table(raw, 3), "Good losses that earned nothing")["match_id"]) == [1]
+    assert list(metrics.apply_preset(metrics.player_table(raw, 1), "Lucky escapes")["match_id"]) == [1]
+
+
+def test_v_clamp_comeback_and_bagels_from_team_two():
+    # we are team 2 and win 0-6 7-6 7-6 with fewer games: V clamps to 0
+    raw = pd.DataFrame([raw_match(1, date(2026, 3, 1), 6.0, 6.0, (6.0, 6.0),
+                                  [(6, 0), (6, 7), (6, 7)], 2, 0.0, team=2)])
+    r = metrics.player_table(raw, 1).iloc[0]
+    assert r["result"] == "W" and r["sets"] == "0-6 7-6 7-6"
+    assert (r["games_won"], r["games_lost"], r["game_diff"]) == (14, 18, -4)
+    assert r["lost_first_set_but_won"] and r["three_setter"]
+    assert (r["tiebreaks_won"], r["bagels_against"], r["bagels_for"]) == (2, 1, 0)
+    assert r["predicted_gain"] == 0 and r["score_s"] == 0.5 and r["performance"] == pytest.approx(0)
+
+
+def test_upset_bad_loss_and_mismatch():
+    rows = [
+        raw_match(1, date(2026, 3, 1), 7.0, 7.0, (5.0, 5.0), [(6, 4), (6, 4)], 1, -0.2),      # upset, wrong change
+        raw_match(2, date(2026, 3, 2), 5.0, 5.0, (7.0, 7.0), [(4, 6), (4, 6)], 2, None),      # bad loss, no change
+    ]
+    t = metrics.player_table(pd.DataFrame(rows), 1)
+    assert list(t["upset"]) == [True, False] and list(t["bad_loss"]) == [False, True]
+    assert list(t["mismatch"]) == [True, False]
+    assert pd.isna(t["gain"].iloc[1])
+
+
+def test_formula_columns_are_empty_before_the_cutoff_season():
+    raw = pd.DataFrame([raw_match(1, date(2025, 3, 1), 6.0, 6.0, (6.0, 6.0), [(6, 2), (6, 2)], 1, -0.11,
+                                  season="2024 - 2025")])
+    r = metrics.player_table(raw, 1).iloc[0]
+    assert r["gain"] == pytest.approx(0.11) and r["expected"] == pytest.approx(0.5)
+    for col in ("predicted_gain", "performance", "clamp_effect", "break_even_margin", "match_perf_rating",
+                "player_perf_rating", "team_perf_rating"):
+        assert pd.isna(r[col])
+    assert not r["mismatch"]
+
+
+def test_streaks_form_and_same_date_order_without_seq():
+    rows = [
+        raw_match(1, date(2026, 3, 1), 6.00, 6.0, (6.0, 6.0), [(6, 2), (6, 2)], 1, -0.10),
+        # same date, stored in the wrong order: the chain puts match 3 before match 2
+        raw_match(2, date(2026, 3, 2), 5.80, 6.0, (6.0, 6.0), [(6, 2), (6, 2)], 1, -0.10),
+        raw_match(3, date(2026, 3, 2), 5.90, 6.0, (6.0, 6.0), [(6, 2), (6, 2)], 1, -0.10),
+        raw_match(4, date(2026, 3, 3), 5.70, 6.0, (6.0, 6.0), [(2, 6), (2, 6)], 2, -0.10),
+    ]
+    t = metrics.player_table(pd.DataFrame(rows), 1)
+    assert list(t["match_id"]) == [1, 3, 2, 4]
+    s = metrics.streaks(t)
+    assert (s["current_win"], s["longest_win"], s["current_loss"]) == (0, 3, 1)
+    assert metrics.form(t, 2) == {"n": 2, "record": "1-1", "net_gain": pytest.approx(0.0), "sequence": "WL"}
+
+
+def test_aggregations(sample_table):
+    raw, t = sample_table
+    partners = metrics.partner_stats(t)
+    assert partners["matches"].sum() == 58
+    top = partners.iloc[0]
+    assert top["partner"] == "Pepijn Merelveld" and top["wins"] + top["losses"] == top["matches"]
+    opp = metrics.opponent_stats(t)
+    assert opp["matches"].sum() == 116
+    assert metrics.opponent_pair_stats(t)["matches"].sum() == 58
+    split = metrics.partner_strength_split(t, [0.0])
+    assert split["matches"].sum() == 58 and len(split) == 2
+    months = metrics.monthly_stats(t)
+    assert months["matches"].sum() == 58 and list(months["month"]) == sorted(months["month"])
+    recs = {r["record"]: r for r in metrics.records(t)}
+    assert recs["Peak rating"]["value"] == "5.6002"
+    # shown as the change of the rating number: the best match lowered the rating by 0.2306
+    assert recs["Biggest single improvement"]["value"] == "-0.2306"
+    assert recs["Biggest single setback"]["value"] == "+0.2756"
+    assert metrics.period_performance(t) < t["own_rating"].mean() + 1
+    latest = metrics.latest_ratings(raw).set_index("name")
+    assert latest.loc["Daan Duinroos", "rating"] == pytest.approx(5.7310, abs=1e-4)
+    assert latest.loc["Thijs Boomklever", "rating"] == pytest.approx(6.0456, abs=1e-4)
+    stats = metrics.summary_stats(t)
+    assert stats["Record (W-L)"] == "34-24"
+
+
+def test_improvers_common_opponents_head_to_head(sample_table):
+    raw, t = sample_table
+    latest = metrics.latest_ratings(raw)
+    imp = metrics.improvers(t, latest, min_improvement=0.2)
+    assert (imp["improvement"] >= 0.2).all()
+    pepijn = int(t.loc[t["partner"] == "Pepijn Merelveld", "partner_id"].iloc[0])
+    tj = metrics.player_table(raw, pepijn)
+    common = metrics.common_opponents({"Daan": t, "Pepijn": tj})
+    assert len(common) > 0 and "Daan: W-L" in common.columns
+    against, together = metrics.head_to_head(t, pepijn)
+    assert len(against) == 0 and len(together) == len(tj)
+
+
+def test_entered_level_boundary_replaces_the_estimate():
+    """FB6: level 5 entered at 5.7 is the level 5 / 6 boundary, also when it is the only row."""
+    est = pd.DataFrame({"level": [4, 5], "low": [4.44, 5.75], "high": [4.86, 5.90], "estimate": [4.65, 5.825],
+                        "n_better": [2, 3], "n_worse": [3, 1]})
+    entered = pd.DataFrame({"year": [2025, 2026], "level": [5, 5], "max_rating": [5.6, 5.7]})
+    b = metrics.level_bounds(est, entered).set_index("level")
+    assert b.loc[5, "value"] == 5.7 and b.loc[5, "entered"]              # the newest year counts
+    assert b.loc[4, "value"] == pytest.approx(4.65) and not b.loc[4, "entered"]
+    pos = metrics.level_position(5.11, 5, b.reset_index())
+    assert pos["up"]["level"] == 4 and pos["up"]["nearest"] == pytest.approx(0.25) and pos["up"]["farthest"] == pytest.approx(0.67)
+    assert pos["down"] == {"level": 6, "nearest": pytest.approx(0.59), "farthest": pytest.approx(0.59), "entered": True}
+    assert metrics.level_position_text(pos) == "about 0.25 to 0.67 short of level 4 · 0.5900 clear of level 6"
+    assert metrics.level_position_text(metrics.level_position(5.75, 5, b.reset_index())).endswith("0.0500 into level 6")
+    only = metrics.level_bounds(est.head(0), entered.tail(1))
+    assert metrics.level_position_text(metrics.level_position(5.11, 5, only)) == "0.5900 clear of level 6"
+    assert metrics.level_position_text(metrics.level_position(5.11, 6, only)) == "0.5900 into level 5"
+    assert metrics.level_position(None, 5, only) == {"up": None, "down": None}
+
+
+def test_change_text_shows_the_change_of_the_rating_number():
+    # a gain of +0.3186 (improvement) is the rating number going down by 0.3186
+    assert metrics.change_text(0.3186) == "-0.3186"
+    assert metrics.change_text(-0.0736) == "+0.0736"
+    assert metrics.change_text(0.0) == metrics.change_text(-0.0) == metrics.change_text(0.00001) == "0.0000"
+    assert metrics.change_text(None) == metrics.change_text(float("nan")) == "–"
+    assert metrics.change_text(0.25, digits=2) == "-0.25"
+    assert metrics.change_tone(0.3186) == "win" and metrics.change_tone(-0.0736) == "loss"
+    assert metrics.change_tone(0.00001) is None and metrics.change_tone(float("nan")) is None
+
+
+def test_summary_stats_show_changes(sample_table):
+    _, t = sample_table
+    stats = metrics.summary_stats(t)
+    assert stats["Net rating change"] == metrics.change_text(t["gain"].sum())
+    assert stats["Net rating change"].startswith("-")          # the sample season is an improvement
+
+
+def test_player_and_team_performance_ratings_per_match(sample_table):
+    _, t = sample_table
+    d = t.dropna(subset=["score_s"])
+    assert len(d) == len(t)                      # every sample match is rated
+    for r in d.itertuples():
+        x = r.match_perf_rating - r.own_rating    # the team's offset; the original rating is unchanged
+        assert r.match_perf_rating == pytest.approx(
+            rating.match_performance_rating(r.score_s, r.own_rating, r.team_avg, r.opp_avg))
+        assert r.player_perf_rating == pytest.approx(r.own_rating + 2 * x)
+        assert r.team_perf_rating == pytest.approx((r.own_rating + r.partner_rating) / 2 + x)
+
+
+def test_period_performance_ratings(sample_table):
+    _, t = sample_table
+    prs = metrics.period_performance_ratings(t)
+    assert prs.shared == pytest.approx(metrics.period_performance(t))
+    x = prs.shared - t["own_rating"].mean()
+    assert prs.player == pytest.approx(t["own_rating"].mean() + 2 * x)
+    assert prs.team == pytest.approx(((t["own_rating"] + t["partner_rating"]) / 2).mean() + x)
+    assert metrics.period_performance_ratings(t.iloc[0:0]) is None
+
+
+def test_performance_ratings_in_aggregations(sample_table):
+    _, t = sample_table
+    partners = metrics.partner_stats(t)
+    top = partners.iloc[0]
+    prs = metrics.period_performance_ratings(t[t["partner_id"] == top["partner_id"]])
+    assert top["player_perf_rating"] == pytest.approx(prs.player)
+    assert top["team_perf_rating"] == pytest.approx(prs.team)
+    assert metrics.season_stats(t)["team_perf_rating"].iloc[0] == pytest.approx(
+        metrics.period_performance_ratings(t).team)
+    stats = metrics.summary_stats(t)
+    assert stats["Player performance rating"] == f"{metrics.period_performance_ratings(t).player:.2f}"
+    assert stats["Team performance rating"] == f"{metrics.period_performance_ratings(t).team:.2f}"
+    recs = {r["record"]: r for r in metrics.records(t)}
+    assert "Best player performance rating" not in recs       # single-match player version: off the scale
+    assert recs["Best team performance rating"]["value"] == f"{t['team_perf_rating'].min():.2f}"
+    # older seasons: no formula, so no performance ratings, and the aggregations still work
+    old = t.assign(score_s=float("nan"))
+    assert metrics.period_performance_ratings(old) is None
+    assert metrics.group_stats(old, "season")["team_perf_rating"].isna().all()
+
+
+def test_losing_streaks():
+    t = pd.DataFrame({"won": [True, False, False, True, False, False, False],
+                      "date": pd.date_range("2026-03-01", periods=7)})
+    s = metrics.streaks(t)
+    assert (s["longest_win"], s["current_win"]) == (1, 0)
+    assert (s["longest_loss"], s["current_loss"]) == (3, 3)
+    assert s["longest_loss_from"] == pd.Timestamp("2026-03-05") and s["longest_loss_to"] == pd.Timestamp("2026-03-07")
+
+
+def test_low_point_records(sample_table):
+    _, t = sample_table
+    recs = {r["record"]: r for r in metrics.records(t)}
+    assert all(r["good"] in (True, False, None) for r in recs.values())
+    lows = {name for name, r in recs.items() if r["good"] is False}
+    assert lows == {"Worst loss (lost as the biggest favourite)", "Weakest team lost to", "Heaviest defeat",
+                    "Biggest single setback", "Worst match performance rating",
+                    "Worst team performance rating", "Longest losing streak", "Worst rating"}
+    losses = t[~t["won"]]
+    assert recs["Worst loss (lost as the biggest favourite)"]["value"] == f"{losses['expected'].max():.0%}"
+    assert recs["Weakest team lost to"]["value"] == f"{losses['opp_avg'].max():.4f}"
+    worst = losses.loc[losses["game_diff"].idxmin()]
+    assert recs["Heaviest defeat"]["value"] == f"{worst['games_won']}-{worst['games_lost']}"
+    for col, label in (("match_perf_rating", "match"), ("team_perf_rating", "team")):
+        assert recs[f"Worst {label} performance rating"]["value"] == metrics.perf_text(t[col].max())
+        assert recs[f"Best {label} performance rating"]["value"] == metrics.perf_text(t[col].min())
+    assert recs["Worst rating"]["value"] == f"{t['rating_after'].max():.4f}"
+    longest = run = 0
+    for won in t["won"]:
+        run = 0 if won else run + 1
+        longest = max(longest, run)
+    assert recs["Longest losing streak"]["value"] == f"{longest}"
+
+
+def test_stats_page_values(sample_table):
+    _, t = sample_table
+    items = metrics.stats(t)
+    assert [s for s in dict.fromkeys(i["section"] for i in items)] == [
+        "Opponents", "Partners", "Your team", "Your rating", "Results", "Rating changes", "Performance", "Activity"]
+    by = {i["stat"]: i for i in items}
+    assert len(by) == len(items)                                    # every stat once
+    opp = pd.concat([t["opp1_rating"], t["opp2_rating"]])
+    assert by["Avg opponent rating"]["value"] == f"{opp.mean():.2f}"
+    assert by["Avg opponent rating"]["detail"] == f"median {opp.median():.2f}"
+    assert by["Avg partner rating"]["value"] == f"{t['partner_rating'].mean():.2f}"
+    assert by["Avg team rating"]["value"] == f"{((t['own_rating'] + t['partner_rating']) / 2).mean():.2f}"
+    assert by["Strongest team faced"]["value"] == f"{((t['opp1_rating'] + t['opp2_rating']) / 2).min():.2f}"
+    assert by["Start rating"]["value"] == "6.3000" and by["Latest rating"]["value"] == "5.7310"
+    assert "Best rating" not in by and "Avg opponent team" not in by      # on Records / a duplicate (I8)
+    assert by["Win %"]["value"] == "59%" and by["Win %"]["detail"] == "34-24"
+    fav = t[t["expected"] > 0.5]
+    assert by["Win % as favourite"]["detail"] == f"{int(fav['won'].sum())}-{len(fav) - int(fav['won'].sum())}"
+    assert by["Wins above expected"]["value"] == f"{34 - t['win_chance'].sum():+.1f}"
+    assert by["Net change"]["value"] == metrics.change_text(t["gain"].sum()) and by["Net change"]["tone"] == "win"
+    assert by["Clamp rule, net"]["value"] == metrics.change_text(-t["clamp_effect"].sum())
+    assert by["Player performance rating"]["value"] == f"{metrics.period_performance_ratings(t).player:.2f}"
+    assert by["Matches"]["value"] == "58"
+    per_day = t.groupby(t["date"].dt.normalize()).size()
+    assert by["Most matches in one day"]["value"] == f"{per_day.max()}"
+    assert by["Comebacks"]["value"] == f"{int(t['lost_first_set_but_won'].sum())}"
+    assert metrics.stats(t.iloc[0:0]) == []
+    # an older season without the formula: no performance ratings, nothing breaks
+    old = t.assign(score_s=float("nan"), player_perf_rating=float("nan"), clamp_effect=float("nan"))
+    old_by = {i["stat"]: i for i in metrics.stats(old)}
+    assert old_by["Player performance rating"]["value"] == "–" and "Clamp rule, net" not in old_by

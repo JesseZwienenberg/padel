@@ -1,0 +1,380 @@
+"""The match history page of profiel.knltb.nl (Wedstrijdgeschiedenis), which replaced the Rating tab.
+
+The fixture is Olaf Goudvink's page, saved while logged in as Daan: the page shows a rating change
+only next to Daan, so Olaf's other changes are worked out from his rating before each match.
+"""
+import copy
+import re
+import shutil
+import subprocess
+from datetime import date
+
+import pytest
+from sqlalchemy import func, select
+
+from conftest import export_file, main_of
+from padel import db, importer, metrics, parser
+
+OLAF = "003FAKE00000002AAA"
+
+
+def status(report, name):
+    return next(c for c in report["checks"] if c["name"] == name)["status"]
+
+
+def detail(report, name):
+    return next(c for c in report["checks"] if c["name"] == name)["detail"]
+
+
+# ------------------------------------------------------------------ parsing
+
+def test_layout_is_detected(history_html, html, history_page, page):
+    assert parser.is_history_page(history_html) and not parser.is_history_page(html)
+    assert history_page.layout == "history" and page.layout == "rating"
+
+
+def test_header_and_season(history_page):
+    p = history_page
+    assert p.ok and p.kind == "page" and p.has_padel_summary and p.match_list_loaded
+    assert (p.owner_name, p.member_no, p.profile_id) == ("Olaf Goudvink", "99000114", OLAF)
+    assert (p.level, p.current_rating) == (6, 6.897)
+    s = p.season
+    assert (s.label, s.start_rating, s.n_matches, s.end_rating) == ("2026 - 2027", 6.8743, 6, 6.897)
+    assert s.is_current and s.total_change == 0.0227 and s.improved is False   # the rating number went up
+    assert [label for label, _ in p.seasons_available] == ["2026 - 2027", "2025 - 2026", "2024 - 2025"]
+
+
+def test_matches_newest_first(history_page):
+    ms = history_page.matches
+    assert len(ms) == 6 and not history_page.skipped
+    assert [m.date for m in ms] == [date(2026, 12, 2), date(2026, 12, 1)] + [date(2026, 11, 28)] * 3 + [
+        date(2026, 11, 24)]
+    assert all(len(m.team1) == 2 and len(m.team2) == 2 for m in ms)
+
+
+def test_match_fields(history_page):
+    m = history_page.matches[1]
+    assert (m.event_name, m.draw, m.round) == ("P100 Indoor Winter Padelplein Duinhaven", "Padel HD5", "Ronde 1")
+    assert m.event_type == "tournament" and m.location == "Padelplein Duinhaven, Baan 3"
+    assert [p.name for p in m.team1] == ["Daan Duinroos", "Koen Tapuit"]
+    assert [p.rating for p in m.team2] == [6.8907, 6.8667]
+    assert m.sets == [(6, 7), (6, 2), (10, 1)] and m.winner == 1 and not m.walkover
+    assert (m.owner_team, m.owner_result) == (2, "L")
+    # the owner's entry carries the header's member number and the page's profile id; Daan's (the
+    # logged-in player's) entry links to his dashboard, so it has no profile id
+    olaf = m.team2[0]
+    assert (olaf.member_no, olaf.profile_id) == ("99000114", OLAF)
+    assert m.team1[0].profile_id is None and m.team1[1].profile_id == "003FAKE00000001AAA"
+
+
+def test_viewer_change_is_turned_into_the_owners(history_page):
+    # Daan won and his rating number went down by 0.0062: Olaf's went up by as much
+    m = history_page.matches[1]
+    assert m.reported_change == 0.0062 and not m.change_derived
+
+
+def test_other_changes_are_worked_out_from_the_owners_ratings(history_page):
+    ms = history_page.matches
+    # 28-11 loss: 6.7659 before it, 6.8907 before the next match
+    assert ms[2].reported_change == 0.1248 and ms[2].change_derived and ms[2].owner_result == "L"
+    # 28-11 win: 6.8743 -> 6.7659
+    assert ms[3].reported_change == -0.1084 and ms[3].change_derived
+    # 24-11 win against a much weaker pair: no change
+    assert ms[5].reported_change == 0.0 and ms[5].change_derived
+
+
+def test_walkover_and_match_not_rated_yet(history_page):
+    wo = history_page.matches[4]
+    assert wo.walkover and wo.sets == [] and wo.winner == 1 and wo.message == "Walkover"
+    assert wo.reported_change is None and all(p.rating is None for p in wo.players)
+    new = history_page.matches[0]       # played the day after the last rated match: no ratings yet
+    assert not new.walkover and new.sets == [(4, 6), (4, 6)] and new.winner == 2
+    assert new.reported_change is None and all(p.rating is None for p in new.players)
+
+
+def test_tennis_tab_is_refused(history_html):
+    text = history_html.decode("utf-8").replace(
+        '<button class="font-heading text-xl px-5 py-3 hover:bg-surface rounded-xl transition-colors">Tennis',
+        '<button aria-current="true">Tennis', 1).replace(
+        'bg-surface" aria-current="true">Padel', 'bg-surface">Padel', 1)
+    assert parser.parse_page(text).errors == ["This is the Tennis match history. Choose Padel on the page "
+                                              "and save it again."]
+
+
+def test_page_without_matches_is_refused(history_html):
+    text = history_html.decode("utf-8").replace("<h3", "<h4").replace("</h3>", "</h4>")
+    p = parser.parse_page(text)
+    assert p.errors == [parser.NO_HISTORY_MATCHES_MESSAGE] and p.season.n_matches == 6
+
+
+def test_validation_report(history_page):
+    rep = importer.validate(history_page)
+    assert rep["ok"] and importer.report_status(rep) == "ok"
+    for name in ("Match count", "Rating chain", "End rating", "Start rating", "Formula"):
+        assert status(rep, name) == "ok", name
+    assert "4 of 4" in detail(rep, "Formula")
+    assert status(rep, "Rating changes") == "info"
+    assert "(1 here); 3 were worked out" in detail(rep, "Rating changes")
+    assert "1 without a known change" in detail(rep, "Rating changes")
+    assert next(c for c in rep["checks"] if c["name"] == "Rating changes")["items"][0]["why"] == "not rated yet"
+    assert status(rep, "Player ids") == "info"       # no member numbers on this page: not a warning
+
+
+# ------------------------------------------------------------------ importing
+
+def as_history(page: parser.ParsedPage) -> parser.ParsedPage:
+    """An old Rating page as the match history page would give it: member numbers only for the owner,
+    a profile id for everyone."""
+    h = copy.deepcopy(page)
+    h.layout, h.profile_id = "history", "PID" + page.member_no
+    for m in h.matches:
+        for p in m.players:
+            p.profile_id = "PID" + p.member_no
+            if p.member_no != page.member_no:
+                p.member_no = None
+    return h
+
+
+def test_same_matches_from_the_new_page_are_recognised(page, db_url):
+    """Players are matched by name to the stored ones, so the matches get the same keys as before."""
+    with db.session_scope(db_url) as s:
+        importer.import_page(s, copy.deepcopy(page), "old.html")
+        n_players = s.scalar(select(func.count()).select_from(db.Player))
+    with db.session_scope(db_url) as s:
+        h = as_history(page)
+        assert importer.count_new(s, h) == (0, 62)
+        res = importer.import_page(s, h, "new.html")
+        assert (res.n_new, res.n_existing, res.n_players_new) == (0, 62, 0)
+    with db.session_scope(db_url) as s:
+        assert s.scalar(select(func.count()).select_from(db.Player)) == n_players
+        # every player now has a profile id, so the next page finds them by it
+        assert s.scalar(select(func.count()).select_from(db.Player).where(db.Player.profile_id.is_(None))) == 0
+        pepijn = s.execute(select(db.Player).where(db.Player.name == "Pepijn Merelveld")).scalar_one()
+        assert pepijn.profile_id == "PID" + pepijn.member_no
+        res = importer.import_page(s, as_history(page), "new-again.html")
+        assert (res.n_new, res.n_players_new) == (0, 0)
+
+
+def test_history_import_is_idempotent(history_page, db_url):
+    with db.session_scope(db_url) as s:
+        res = importer.import_page(s, copy.deepcopy(history_page), "olaf.html")
+        assert (res.n_new, res.n_existing, res.n_players_new) == (6, 0, 15)
+        assert res.season == "2026 - 2027" and importer.report_status(res.report) == "ok"
+        olaf = s.get(db.Player, res.owner_player_id)
+        assert (olaf.name, olaf.member_no, olaf.profile_id) == ("Olaf Goudvink", "99000114", OLAF)
+        assert (olaf.level, olaf.current_rating) == (6, 6.897)
+        ps = s.execute(select(db.PlayerSeason)).scalar_one()
+        assert (ps.season, ps.start_rating, ps.end_rating, ps.n_matches) == ("2026 - 2027", 6.8743, 6.897, 6)
+        # stored from the winners' side: Olaf's 28-11 loss (+0.1248) is -0.1248 for the winners
+        m = s.execute(select(db.Match).where(db.Match.date == date(2026, 11, 28),
+                                             db.Match.score_text == "6-3 6-7 6-3")).scalar_one()
+        assert m.reported_change == -0.1248
+    with db.session_scope(db_url) as s:
+        res = importer.import_page(s, copy.deepcopy(history_page), "olaf-again.html")
+        assert (res.n_new, res.n_existing, res.n_players_new) == (0, 6, 0)
+        assert s.scalar(select(func.count()).select_from(db.Player)) == 15
+
+
+def test_match_rated_later_gets_its_ratings(history_page, db_url):
+    with db.session_scope(db_url) as s:
+        importer.import_page(s, copy.deepcopy(history_page), "olaf.html")
+    later = copy.deepcopy(history_page)
+    m = later.matches[0]
+    for p, r in zip(m.players, (6.897, 6.48, 6.1, 6.2)):
+        p.rating = r
+    m.reported_change = 0.05            # Olaf lost
+    with db.session_scope(db_url) as s:
+        res = importer.import_page(s, later, "olaf-later.html")
+        assert res.n_new == 0
+        stored = s.execute(select(db.Match).where(db.Match.date == date(2026, 12, 2))).scalar_one()
+        ratings = sorted([stored.team1_p1_rating, stored.team1_p2_rating, stored.team2_p1_rating,
+                          stored.team2_p2_rating])
+        assert ratings == [6.1, 6.2, 6.48, 6.897]
+        assert stored.reported_change == -0.05
+
+
+def test_player_with_another_profile_id_is_someone_else(history_page, db_url):
+    with db.session_scope(db_url) as s:
+        s.add(db.Player(name="Stijn Kwikstaart", profile_id="003SOMEONEELSE1"))
+        s.add(db.Player(name="Jelle Meidoorn"))                  # known by name only
+        s.flush()
+        page = copy.deepcopy(history_page)
+        found = importer.resolve_players(s, page)
+        names = {p.name for m in page.matches for p in m.players if id(p) in found}
+        assert names == {"Jelle Meidoorn"}
+
+
+def test_owner_known_by_name_only_keeps_that_identity(history_page, db_url):
+    """An owner stored without a member number (first seen on someone else's match history page) is
+    found by profile id; their matches keep the name-based keys they were stored under."""
+    with db.session_scope(db_url) as s:
+        s.add(db.Player(name="Olaf Goudvink", profile_id=OLAF))
+    with db.session_scope(db_url) as s:
+        res = importer.import_page(s, copy.deepcopy(history_page), "olaf.html")
+        olaf = s.execute(select(db.Player).where(db.Player.name == "Olaf Goudvink")).scalar_one()
+        assert res.owner_player_id == olaf.id and olaf.member_no is None
+        assert all("name:olaf goudvink" in k for k in s.execute(select(db.Match.dedupe_key)).scalars())
+
+
+def test_link_to_the_match_history_page():
+    assert metrics.rating_page_url(OLAF, "00000030-0000-4000-8000-000000000000") == (
+        f"https://profiel.knltb.nl/profiel/{OLAF}/wedstrijdgeschiedenis?sport=Padel")
+    assert metrics.rating_page_url(None, "d5f5030c").endswith("/player-profile/d5f5030c/Rating")
+    assert metrics.rating_page_url(float("nan"), None) is None
+
+
+def test_two_stored_players_of_one_name_closest_rating_wins(history_page, db_url):
+    with db.session_scope(db_url) as s:
+        importer.import_page(s, copy.deepcopy(history_page), "olaf.html")
+        for p in s.execute(select(db.Player)).scalars():
+            p.profile_id = None                     # as if they came from old Rating pages
+        jelle = s.execute(select(db.Player).where(db.Player.name == "Jelle Meidoorn")).scalar_one()
+        s.add(db.Player(name="Jelle Meidoorn"))       # another Jelle, without matches
+        s.flush()
+        page = copy.deepcopy(history_page)
+        found = importer.resolve_players(s, page)
+        assert {found[id(p)].id for m in page.matches for p in m.players if p.name == "Jelle Meidoorn"} == {jelle.id}
+
+
+# ------------------------------------------------------------------ your own page, pages, league matches
+
+def test_own_page_has_no_name_line(own_history_page):
+    """Your own page: no name or member number; you are the player without a link in every match."""
+    p = own_history_page
+    assert p.ok and (p.owner_name, p.member_no, p.profile_id) == ("Daan Duinroos", None, None)
+    assert (p.page_no, p.page_count, p.page_numbers) == (1, 2, [1])
+    assert len(p.matches) == 10 and p.season.n_matches == 13
+    assert p.season.end_rating == 5.4059 and p.season.improved is True
+
+
+def test_own_page_shows_every_change(own_history_page):
+    ms = own_history_page.matches
+    assert not any(m.change_derived for m in ms)
+    assert [m.reported_change for m in ms] == [-0.0062, -0.0206, 0.1298, None, 0.1014, 0.0, 0.0, -0.0989,
+                                               -0.0542, -0.0798]
+    # a rated match of yours without a change on the page: 0 (the site leaves out a change of 0)
+    assert ms[5].sets == [(7, 6), (7, 5)] and ms[5].reported_change == 0.0
+
+
+def test_league_match(own_history_page):
+    m = own_history_page.matches[7]
+    assert (m.event_type, m.event_name, m.draw, m.round, m.match_code) == (
+        "league", "Wintercompetitie Padel 2026/2027", "3e klasse", "", "4")
+    # the league shows its own rating for you (5.4124), not the one of your tournament matches (5.17)
+    assert parser._history_owner_player(own_history_page, m).rating == 5.4124
+    assert parser.owner_view(own_history_page, m) is None       # so it is left out of the chain check
+
+
+def test_own_page_report(own_history_page):
+    rep = importer.validate(own_history_page)
+    assert status(rep, "Rating chain") == "ok" and "All 7 rated" in detail(rep, "Rating chain")
+    assert status(rep, "Formula") == "ok" and "9 of 9" in detail(rep, "Formula")
+    assert status(rep, "Pages") == "warning" and "Missing: page 2" in detail(rep, "Pages")
+    # the page's current rating lags behind its newest matches: reported, not a warning
+    assert status(rep, "End rating") == "info" and status(rep, "Start rating") == "info"
+    assert "Owner" not in [c["name"] for c in rep["checks"]]
+
+
+def test_league_matches_are_not_worked_out(history_page):
+    """On someone else's page a league match keeps its change unknown: its rating is the league's own."""
+    page = copy.deepcopy(history_page)
+    m = page.matches[3]                       # 28-11 win, worked out as -0.1084
+    m.event_type = "league"
+    for x in page.matches:
+        if x.change_derived:
+            x.reported_change, x.change_derived = None, False
+    parser._derive_owner_changes(page)
+    assert m.reported_change is None
+    # the matches around it chain past it: 24-11 now runs to the 28-11 loss (6.8743 -> 6.7659)
+    assert page.matches[5].reported_change == -0.1084 and page.matches[2].reported_change == 0.1248
+
+
+def split(page, at, count=2):
+    a, b = copy.deepcopy(page), copy.deepcopy(page)
+    a.matches, b.matches = a.matches[:at], b.matches[at:]
+    a.page_no, b.page_no = 1, 2
+    a.page_count = b.page_count = count
+    a.page_numbers, b.page_numbers = [1], [2]
+    for part in (a, b):
+        for m in part.matches:
+            if m.change_derived:
+                m.reported_change, m.change_derived = None, False
+        parser._derive_owner_changes(part)
+    return a, b
+
+
+def test_pages_are_put_together(history_page):
+    first, second = split(history_page, 3)
+    # on its own, the newest rated match of page 2 has no next match to work its change out from
+    assert second.matches[0].reported_change is None
+    merged = parser.merge_history_pages([second, first, second])       # any order, a page twice
+    assert merged.page_numbers == [1, 2] and len(merged.matches) == 6
+    assert [m.reported_change for m in merged.matches] == [m.reported_change for m in history_page.matches]
+    assert importer.validate(merged)["ok"] and "Pages" not in [c["name"] for c in importer.validate(merged)["checks"]]
+    assert second.matches[0].reported_change is None                   # the parts are left alone
+
+
+def test_own_page_after_olaf_and_old_pages(page, history_page, own_history_page, db_url):
+    """Your own page finds you (stored with your member number) by name; the match you and Olaf
+    both have (Ronde 1, 01-12) is stored once."""
+    with db.session_scope(db_url) as s:
+        importer.import_page(s, copy.deepcopy(page), "old.html")
+        importer.import_page(s, copy.deepcopy(history_page), "olaf.html")
+    with db.session_scope(db_url) as s:
+        res = importer.import_page(s, copy.deepcopy(own_history_page), "own.html")
+        me = s.get(db.Player, res.owner_player_id)
+        assert (me.name, me.member_no) == ("Daan Duinroos", "99000024")
+        assert (res.n_matches, res.n_new, res.n_existing) == (10, 9, 1)
+        ronde1 = s.execute(select(db.Match).where(db.Match.date == date(2026, 12, 1))).scalar_one()
+        assert ronde1.reported_change == -0.0062
+        assert s.scalar(select(func.count()).select_from(db.Player).where(
+            db.Player.name == "Daan Duinroos")) == 1
+
+
+# ------------------------------------------------------------------ the browser script's file
+
+OLAF_URL = f"https://profiel.knltb.nl/profiel/{OLAF}/wedstrijdgeschiedenis?sport=Padel"
+
+
+def test_script_file_with_seasons(history_html, history_page):
+    text = export_file(OLAF_URL, [("Seizoen 2026-2027", main_of(history_html)),
+                                    ("Seizoen 2025-2026", main_of(history_html))])
+    pages = parser.parse_file(text)
+    assert [p.season.label for p in pages] == ["2026 - 2027", "2025 - 2026"]
+    newest, older = pages
+    assert newest.ok and (newest.owner_name, newest.member_no, newest.profile_id) == ("Olaf Goudvink", "99000114", OLAF)
+    assert newest.page_count == 1 and len(newest.matches) == 6
+    assert [m.reported_change for m in newest.matches] == [m.reported_change for m in history_page.matches]
+    # every season says "Huidige rating"; only the newest is the current one
+    assert newest.season.is_current and newest.current_rating == 6.897
+    assert not older.season.is_current and older.current_rating is None
+
+
+def test_script_file_of_your_own_page(own_history_html):
+    pages = parser.parse_file(export_file("https://profiel.knltb.nl/wedstrijdgeschiedenis?sport=Padel",
+                                          [("Seizoen 2026-2027", main_of(own_history_html))]))
+    assert len(pages) == 1 and pages[0].ok
+    p = pages[0]
+    assert (p.owner_name, p.member_no, p.profile_id, p.page_count) == ("Daan Duinroos", None, None, 1)
+    assert "Pages" not in [c["name"] for c in importer.validate(p)["checks"]]
+
+
+def test_other_files_give_one_page(html, history_html):
+    assert [p.layout for p in parser.parse_file(html)] == ["rating"]
+    assert [p.layout for p in parser.parse_file(history_html)] == ["history"]
+    empty = parser.parse_file(export_file(OLAF_URL, []))
+    assert len(empty) == 1 and "no seasons" in empty[0].errors[0]
+
+
+def test_bookmarklet_is_one_line_of_script():
+    from padel import browser
+    b = browser.bookmarklet()
+    assert b.startswith("javascript:(async () => {") and "\n" not in b
+    assert "%" not in b                     # a browser would read %xx in a bookmark as an escape
+    assert not re.search(r"(?<!:)//", b)    # no comment left that would swallow the rest of the line
+    assert "wedstrijdgeschiedenis" in browser.script()
+    node = shutil.which("node")
+    if node:
+        for code in (b[len("javascript:"):], browser.script()):
+            res = subprocess.run([node, "--check", "-"], input=code, capture_output=True, text=True)
+            assert res.returncode == 0, res.stderr

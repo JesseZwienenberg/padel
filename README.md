@@ -1,0 +1,302 @@
+# Padel
+
+A personal [NiceGUI](https://nicegui.io) app for analysing KNLTB padel matches and ratings from
+saved MijnKNLTB pages: rating over time, a match explorer, a leaderboard, partners, opponents,
+records, scouting of a tournament's players, a what-if calculator and data checks. It belongs to the same family as
+[hub](https://github.com/JesseZwienenberg/hub) (which links to it) and
+[nutrition](https://github.com/JesseZwienenberg/nutrition).
+
+`SPEC.md` is the original specification. Its feature list (§5 and §6) still holds; its stack
+section predates the move from Streamlit to NiceGUI.
+
+> The app's database holds other players' names and ratings, and the app itself has no login: when it
+> is hosted, access control is handled by the host, not by the app. None of that is in this repository:
+> the pages in `tests/fixtures/` hold made-up players. Never commit a page you saved yourself.
+
+---
+
+## Setup (Windows, PyCharm-friendly)
+
+From the project root, in a terminal:
+
+```bat
+python -m venv .venv
+.venv\Scripts\activate
+pip install -e .[dev]
+```
+
+In PyCharm, set the interpreter to `.venv` and you're done. (`[dev]` adds pytest; leave it out if
+you only want to run the app.)
+
+## Running
+
+```bat
+python -m padel.main
+```
+
+Then open http://localhost:8081. Or double-click **`run.bat`**, which also opens the browser.
+The hub's `run_all.py` starts it too.
+
+| Environment variable | Purpose |
+|---|---|
+| `PADEL_PORT` | Port of the web server. Default `8081`. |
+| `PADEL_DATA` | Folder for local data. Default `data/` in the project root. |
+| `DATABASE_URL` | SQLAlchemy URL. Default: SQLite at `data/padel.db`. A Neon `postgres://…` URL works as is. |
+| `PADEL_STORAGE_SECRET` | Signs the cookie that remembers the chosen player and seasons. Set a real secret when hosting. |
+| `IDLE_MINUTES` | Online only: pause a tab after this many idle minutes (see below). Off when unset. |
+
+## Tests
+
+```bat
+pytest
+```
+
+About 290 tests (a few more with Postgres): the parser, rating formula, importer and metrics against
+saved pages with made-up players, the database migrations, and a smoke test of every page (NiceGUI's
+`user` fixture, no browser needed).
+To run the migration tests against Postgres as well, point `TEST_POSTGRES_URL` at an **empty
+scratch database** (its tables are dropped):
+
+```bat
+set TEST_POSTGRES_URL=postgresql://user:password@localhost:5432/padel_test
+pytest
+```
+
+---
+
+## The online version
+
+The app also runs online on Google Cloud Run, behind a Google sign-in, with its data on Neon.
+**Every merge into `main` puts the new version online automatically**: GitHub runs the tests,
+builds the container (`Dockerfile`) and deploys it (`.github/workflows/deploy.yml`). A pull
+request only runs the tests. The one-time setup is described in the hub repo:
+`deploy/GO_ONLINE.md`.
+
+Online, the app starts with `python -m padel.serve`. That is the same app plus one safeguard: a
+tab left alone for 20 minutes (`IDLE_MINUTES`) moves to a small "Paused" page, so a forgotten tab
+doesn't keep the server running. One tap brings you back. On your PC nothing changes: `run.bat`
+works as before.
+
+**Copying your local data online.** Once, before the first deploy:
+
+```bat
+python scripts\migrate_to_cloud.py --target "postgresql://user:password@host/dbname"
+```
+
+It copies every table from `data/padel.db` into the target and prints the row counts before and
+after; your local data is only read. Rows are matched on their key, so running it again later only
+sends what is new. If the target already holds *different* data under the same keys, nothing is
+written and the script says so: run it again with `--overwrite` (your local copy wins) or
+`--keep-target`. `--dry-run` shows what would happen without saving anything.
+
+To see what the online version does: the **Actions** tab of the repo on GitHub (a red cross means
+the tests or the deploy failed, and nothing changed online), or the `padel` service in the Cloud
+Run console (its **Logs** tab shows what the app printed).
+
+---
+
+## Where your data lives
+
+Everything personal lives in the git-ignored `data/` folder: by default one SQLite file,
+`data/padel.db`. Back it up by copying that folder.
+
+Coming from the Streamlit version? Its `padel.db` sat in the project root. On first start the app
+moves it to `data/padel.db` and keeps all matches and annotations.
+
+The database schema is managed by [Alembic](https://alembic.sqlalchemy.org). Migrations run
+automatically at startup, on SQLite and Postgres, so there is nothing to do by hand.
+
+## Importing data
+
+1. On MijnKNLTB (profiel.knltb.nl) open a player's **Wedstrijdgeschiedenis** (match history), or
+   your own from the menu.
+2. Choose **Padel** and the season, and wait until the matches appear.
+3. Save with Ctrl+S → "Webpage, Complete" and upload the `.html` on the **Import** page.
+   The list shows 10 matches a page and only the page on screen is saved: click each page number
+   below the list, save that page too, and upload the pages together. Pages of the same player and
+   season are put together into one; the preview says when a page is missing.
+
+   Quicker: the **Import** page has a bookmark to copy ("Save every season and page in one go"). Put
+   it in Chrome's bookmarks bar, open a match history and click it: it goes through every season and
+   page at a calm pace (a few seconds a page) and downloads one file, which the Import page splits
+   into one line per season. It runs in your browser and only reads the page, so the app itself still
+   never contacts MijnKNLTB. Pages saved from the old **Rating** tab (with the **Dubbel** list
+   opened) and its bare `RatingMatchList` fragment still work; the app tells the layouts apart.
+4. Check the preview, then confirm. Each file is one line: player, season, matches, how many are
+   new and whether every check passed. It opens to the full validation report, and opens by itself
+   when something needs a look.
+
+Importing is idempotent. A match that appears on several players' pages is stored once, and
+annotations (side, notes, exclusions, genders) are never touched by an import.
+
+The table under the uploader lists every imported page, oldest first, with the day it was imported,
+its last match, and "Newer elsewhere": matches of that player that arrived through other players'
+pages since, which means their page is out of date. The link in the last column opens the player's
+rating page on MijnKNLTB for you to save by hand; the app itself never contacts that site.
+
+The match history page shows a rating change only next to the player who was logged in when it was
+saved (no change shown means 0). The page owner's other changes are worked out from their rating
+before the next match (the formula check then compares them with the formula, as before). League
+matches show the league's own rating, so their change is only known when it is yours, and the newest
+match waits for a later page. A match the site has not rated yet is imported without ratings and
+completed by a later page. That page also shows no
+member numbers: its players are matched to the stored ones by their KNLTB profile (remembered after
+the first import) and name, so matches already imported from old pages are recognised. The link in
+the overview opens the match history page for players whose profile is known, else the old Rating tab.
+
+Special cases the preview handles:
+- **A match without a date** (seen on one-set finals of "Xpress" tournaments) gets the date of the
+  nearest dated match of the same event and is listed under "Dates" in the report.
+- **A file with fewer matches than its header says** (cut off, or saved too early) is only imported
+  after ticking "Import anyway".
+- **A corrected score**: when a match on the page has the same date and players as a stored match but
+  another score, and the stored score is no longer on the page, the preview says so. Tick "Update the
+  stored score" to change the stored match in place (its side, note and exclusion are kept); without
+  the tick the match is added next to the old one, as before.
+
+Validation per file: match count vs the header, the owner's rating chain, the end rating vs the
+header, and reported vs predicted change (from the cut-off season onward). Problems are warnings;
+only an unreadable page blocks an import.
+
+## The pages
+
+The round icons at the top right (a menu button on a phone) lead to:
+
+- **Leaderboard**: every player in the database in one table, strongest rating first. Tap a column
+  header to sort on any stat (the first tap puts the best first, a second tap turns the order round),
+  and use the column picker to add more. The small number before each name is the rank on the column
+  you sorted on; equal values share a rank. The player picker highlights that player's row, and when
+  they are further down than the top 10 a copy of the row stays pinned under the header.
+  - *How complete a row is.* A player whose own page was imported has a **full** history. Everyone
+    else is tagged **partial**: only their matches against or with imported players are known, which is
+    a biased sample. A rating older than 60 days is shown in grey. "Only full histories" hides the
+    partial ones; the columns History, Coverage and Rating as of show the details.
+  - *Filters.* Minimum matches (default 10), an optional rating cutoff, a group (see Scouting), gender,
+    and "played since". Everything you set here, the columns and the sort order included, is remembered.
+  - *Form rating* is the performance rating over the last 10 rated matches: the rating someone has
+    been playing at lately. The all-time performance rating is still in the column picker.
+  - Showing more than 150 players at once takes a few seconds the first time (all 986 in the author's
+    database: about 14 s); it runs in the background with a note, and the app keeps answering.
+- **Match explorer**: preset views, filters (result, dates, partner, opponent, event, side,
+  'check' flag, min/max of any numeric column) and a column picker. Tap a column header to sort. The
+  view and its columns are remembered.
+- **Compare**: rating over time and key stats side by side (a dot marks the better value on each
+  line), common opponents and head-to-head. "What if I play them?" opens the calculator with the
+  players filled in. `/compare?with=<player id>` opens with that player.
+- **Dashboard**: current rating with the period's change, level (with the distance to the neighbouring
+  levels: exact for a boundary entered in Settings, otherwise an estimate), the record of the season
+  (or of the last 12 months while the new season has fewer than five matches), the last 10, the rating
+  chart and the latest matches.
+- **Scouting**: groups of players. The quickest way to make one is from a tournament: on MijnKNLTB open
+  the tournament, go to *Onderdelen*, click your category and save that page (the one with the list
+  *Inschrijvingen*; it exists before the schedule does). Upload it on Scouting and the category becomes
+  a group with its registered teams: per player whether their own rating page is imported, when, and
+  whether it is out of date, with a link to open their page yourself (the app never contacts
+  MijnKNLTB). Upload the page again when more teams have registered: the group is updated. "Teams
+  against me" puts every registered team against you and your partner: expected score, win chance and
+  what a normal win or loss would do to your rating. A group can also be made by hand (your club,
+  people you know) by picking players or pasting names; then "Pairs against me" lists the pairs in the
+  group who have played together.
+- **Partners**, **Opponents**, **Records**, **Time**: the aggregations of SPEC §6. Records has the
+  bests and the low points; Opponents shows each opponent's rating when you last met and now.
+- **Stats**: averages, medians and totals over the chosen matches, each with your place among the
+  leaderboard's players ("5th of 68") where there is a leaderboard column for it.
+- **What-if calculator**: expected score, win chance, break-even margin and the rating change per
+  scoreline. `/whatif?a=<id>,<id>&b=<id>,<id>` fills the players in.
+- **Annotations**: side (L/R) per match, player genders, notes and exclusions. Saved as you tap.
+  Genders are inferred from the draws (HD / Heren = man, DD / Dames = woman, the partner in a
+  mixed GD draw is the opposite); a gender you set by hand always wins and is never overwritten.
+- **Import**, **Data checks**, **Settings**.
+
+The player picker at the top of the analysis pages chooses whose matches you look at. A player's
+name in any table is a link that does the same (`/?player=<id>`); on someone else's Dashboard,
+"Compare with me" and "Back to me" take you on. The choice, the season filter and the settings of the
+leaderboard, explorer, Compare and Scouting are stored in the database (the `ui_…` rows of the
+settings table), so they survive a restart online and follow you from PC to phone. Wide tables scroll sideways inside their card
+with the first column pinned, so they stay readable on a phone.
+
+## Project layout
+
+```
+padel/
+├─ padel/              the app
+│  ├─ main.py          entry point: registers the pages, runs migrations, starts NiceGUI
+│  ├─ serve.py         startup for the online version (main.py + idle safeguard)
+│  ├─ parser.py        saved HTML -> ParsedPage / ParsedMatch      (bs4, no DB, no UI)
+│  ├─ rating.py        the rating formula and derived quantities   (pure functions)
+│  ├─ importer.py      validation, de-duplication, idempotent import
+│  ├─ db.py            SQLAlchemy 2 models, settings, DataFrame loaders
+│  ├─ metrics.py       the derived match table + all aggregations  (pandas only)
+│  ├─ ui.py            shared NiceGUI helpers: data context, pickers, tables, charts
+│  ├─ core/            config (paths, env vars), theme (look + page shell), db (migration runner)
+│  ├─ pages/           one file per page, each with a render() function (15 pages)
+│  └─ migrations/      Alembic: env.py and versions/
+├─ tests/              pytest; tests/fixtures/ holds saved pages with made-up players
+├─ scripts/            migrate_to_cloud.py: copy the local database online
+│                      anonymise_page.py: saved page -> test page with made-up players
+├─ .github/workflows/deploy.yml   tests every PR; deploys every merge to main
+├─ Dockerfile          the container Cloud Run runs
+├─ data/               local SQLite (git-ignored, made on first run)
+├─ alembic.ini         for the alembic command line only
+├─ run.bat             Windows double-click launcher
+└─ pyproject.toml      editable install (pip install -e .)
+```
+
+Only `main.py`, `ui.py`, `core/theme.py` and `pages/` import NiceGUI. `CLAUDE.md` explains the
+conventions and how to add a feature or a migration.
+
+**The derived match table.** `metrics.player_table(raw, player_id, …)` returns one row per match
+from one player's perspective (default: "me"), with every column listed in SPEC §5. Every page is
+sort + filter + group-by on that table.
+
+**Conventions**
+- Lower rating = stronger. The UI shows every rating delta (change, net change, performance,
+  clamp effect, what-if) as the change of the rating number, so an improvement is negative and
+  green, a setback positive and red; the same direction as the rating itself. Internally
+  (`rating.py`, `metrics.py`) a "gain" stays positive for an improvement; `kit.table`'s `gain4`
+  format and `metrics.change_text` turn it around for display.
+- **Expected score is not win chance.** The formula's E predicts the game margin (50% + margin / 24).
+  The chance to win the match uses the same curve with a steeper slope k (`rating.win_chance`,
+  default 1.65, fitted on the author's 889 rated matches): favourites "expected 55-60%" won 68% of
+  the time. "Wins above expected" counts against the win chance. Data checks shows the fit and a
+  calibration table and can refit k; Settings holds k and a switch that puts "wins above expected"
+  back on the expected score.
+- **Performance ratings stay on the rating scale.** One match with a 6-0 set can "play at" -0.8 or
+  11.9; such a value is shown as "≤ 1.00" / "≥ 9.00". The player performance rating is only shown for
+  five or more matches. The calculation itself is unchanged (`metrics.perf_text`,
+  `metrics.PLAYER_PERF_MIN_MATCHES`).
+- `matches.reported_change` is stored from the *winners'* perspective (≤ 0, change of the rating
+  number); the losers get the opposite.
+- The formula only applies from the season in Settings (default `2025 - 2026`). Older seasons are
+  stored and charted, but predicted gain, mismatch, performance, clamp effect, break-even margin
+  and the performance ratings stay empty.
+- Performance ratings (lower = better) all come from one offset x, the shift of the team's average
+  at which the results would have been exactly as expected (`rating.match_performance_offset` per
+  match, `rating.period_performance_offset` over a period): **performance rating** = own rating + x
+  (shared equally by both players), **player performance rating** = own rating + 2x (the partner is
+  assumed to have played at their rating), **team performance rating** = team average + x.
+
+## What the real sample taught the parser
+
+- There is **no source match id** on the page, so matches are de-duplicated on
+  `(date, sorted member numbers per team, score)`.
+- Players link to event-local ids. The global id is the **member number** from the H2H link
+  (`T1P1MemberID…`). That link does not always list the teams in row order (2 of 62 matches in
+  the sample), so member numbers are matched to names using the other matches on the page.
+- Some matches have **no date** on the page (one-set finals of an "Xpress" tournament). They get the
+  date of the nearest dated match of the same event (`matches.date_inferred`), and the importer puts
+  same-date matches in the order that fits the rating chain.
+- A player's own list order is kept even when a newer match of theirs arrives from someone else's
+  page: that match is slotted in where the rating chain fits (`metrics._merge_unlisted`). A league
+  round played late is processed in round order, so a date sort would break the chain.
+- The list is newest first **in rating-processing order**, which is not strictly by date when a
+  tournament and a league round overlap. That order is stored per player and used for the chain.
+- **Walkovers** have no ratings, score or change. They count towards the header "Wedstrijden"
+  (62 = 58 played + 4 walkovers), are stored, and are left out of the analysis.
+- The header start rating (9.0000) is not the rating at the first match (6.3000); this is shown
+  as information, not as an error.
+- The season label comes from the active tab; the sample's "2025 - 2026" holds matches from 2026.
+
+Result on the sample: 62 matches, the rating chain is unbroken, the end rating equals the header
+(5.7310), and the formula reproduces all 58 reported changes. The players and the level of the ratings are
+made up (`scripts/anonymise_page.py`); the rating changes are KNLTB's own.

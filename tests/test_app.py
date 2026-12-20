@@ -1,0 +1,358 @@
+"""NiceGUI smoke tests with the built-in `user` fixture (no browser needed).
+
+Every page must load, empty and with the sample imported, without an exception
+or an ERROR log; the dashboard shows the known numbers of the sample; and
+uploading the fixture on the Import page shows and stores the right match count.
+"""
+import copy
+
+import pandas as pd
+import pytest
+from nicegui import ui
+from nicegui.testing import User
+
+from padel import db, importer, metrics
+from padel import ui as kit
+from padel.core import theme
+
+PAGES = [(url, label) for _group, items in theme.NAV for _key, label, _icon, url in items]
+FIXTURE_NAME = "made_up_rating_2025-2026.html"
+
+
+@pytest.fixture()
+def empty_db(db_url, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    kit.refresh()
+    yield db_url
+    kit.refresh()
+
+
+@pytest.fixture()
+def filled_db(empty_db, page):
+    with db.session_scope(empty_db) as s:
+        res = importer.import_page(s, copy.deepcopy(page), "daan.html")
+        mid = s.query(db.Match).filter(db.Match.walkover.is_(False)).first().id
+        db.upsert_annotation(s, mid, res.owner_player_id, side="L", note="test")
+        db.set_setting(s, "me_player_id", res.owner_player_id)
+    kit.refresh()
+    return empty_db
+
+
+def test_every_route_is_in_the_navigation():
+    from padel.main import ROUTES
+    assert sorted(ROUTES) == sorted(url for url, _ in PAGES)
+
+
+@pytest.mark.parametrize("url,label", PAGES)
+async def test_page_loads_without_data(empty_db, user: User, url, label):
+    await user.open(url)
+    await user.should_see(label)
+
+
+@pytest.mark.parametrize("url,label", PAGES)
+async def test_page_loads_with_sample(filled_db, user: User, url, label):
+    await user.open(url)
+    await user.should_see(label)
+    await user.should_not_see("No matches yet")
+
+
+async def test_dashboard_numbers(filled_db, user: User):
+    await user.open("/")
+    await user.should_see("Current rating")
+    await user.should_see("5.4124")
+    await user.should_see("6 → 5")
+    await user.should_see("34-24")
+    # the season's improvement reads as the rating number going down
+    await user.should_see("-0.5690 season 2025 - 2026")
+    await user.should_see("Season 2025 - 2026")
+    await user.should_see("Last 10")
+    # I7 / I8: streaks and performance ratings moved to Stats and Records
+    await user.should_not_see("Longest win streak")
+    await user.should_not_see("Player performance rating")
+
+
+async def test_stats_page(filled_db, user: User):
+    await user.open("/stats")
+    await user.should_see("Avg opponent rating")
+    await user.should_see("Current streak")
+    await user.should_see("Player performance rating")
+    await user.should_not_see("Avg opponent team")
+    await user.should_see("Wins above expected")
+    await user.should_see("34-24")
+
+
+async def test_explorer_counts_and_filters(filled_db, user: User):
+    await user.open("/matches")
+    await user.should_see("58 matches · 34-24")
+    next(iter(user.find(kind=ui.toggle).elements)).set_value("Won")     # the result filter
+    await user.should_see("34 matches · 34-0")
+
+
+async def test_leaderboard_cutoffs(filled_db, user: User):
+    await user.open("/leaderboard")
+    # by default only the match cutoff is on: 10 matches, no rating cutoff
+    await user.should_see("2 of 100 players · at least 10 matches")
+    await user.should_not_see("or higher")
+    set_value = lambda marker, v: next(iter(user.find(marker=marker).elements)).set_value(v)
+    set_value("min-matches", 1)
+    await user.should_see("100 of 100 players · at least 1 match")
+    set_value("rating-switch", True)                      # on, at its default of 4.0: keeps players rated 4.0 or higher
+    await user.should_see("100 of 100 players · at least 1 match · rating 4.00 or higher")
+    set_value("min-rating", 5.0)
+    await user.should_see("96 of 100 players · at least 1 match · rating 5.00 or higher")
+    set_value("min-rating", 9.5)
+    await user.should_see("0 of 100 players · at least 1 match · rating 9.50 or higher")
+    await user.should_see("No players for these cutoffs.")
+    set_value("rating-switch", False)
+    await user.should_see("100 of 100 players · at least 1 match")
+    set_value("min-matches", 10)
+    await user.should_see("2 of 100 players · at least 10 matches")
+
+
+async def test_leaderboard_player_picker_and_hidden_player_note(filled_db, user: User):
+    await user.open("/leaderboard")
+    await user.should_not_see("is not in this list")       # Daan (58 matches) passes the 10-match cutoff
+    picker = next(e for e in user.find(kind=ui.select).elements if e.props.get("label") == "Player")
+    picker.set_value(list(picker.options)[-1])             # the player with the fewest matches
+    await user.should_see("is not in this list")           # hidden by the default cutoff, and the page says why
+    await user.should_see("below the minimum of 10")
+
+
+async def test_leaderboard_empty_without_data(empty_db, user: User):
+    await user.open("/leaderboard")
+    await user.should_see("No matches yet")
+
+
+async def test_import_fixture_shows_and_stores_match_count(empty_db, user: User, html):
+    await user.open("/import")
+    await user.should_see("Nothing imported yet.")
+    upload = next(iter(user.find(kind=ui.upload).elements))
+    await upload.handle_uploads([ui.upload.SmallFileUpload(FIXTURE_NAME, "text/html", html)])
+
+    # the preview: 62 matches on the page, 4 of them walkovers
+    await user.should_see(FIXTURE_NAME, retries=100)     # parsing runs in a worker thread
+    await user.should_see("62")
+    await user.should_see("4 walkovers")
+    await user.should_see("Preview of the 62 parsed matches")
+    # I4: one line per file says what the import would add, before anything is written
+    await user.should_see("62 matches (4 walkovers) · 62 new, 0 already in the database")
+    await user.should_see("all checks ok")
+
+    user.find(marker="import-button").click()
+    await user.should_see(f"{FIXTURE_NAME}: 62 new matches, 0 already present")
+    await user.should_see("62 matches and")
+    with db.session_scope(empty_db) as s:
+        assert s.query(db.Match).count() == 62
+
+    # importing the same page again adds nothing
+    await upload.handle_uploads([ui.upload.SmallFileUpload(FIXTURE_NAME, "text/html", html)])
+    await user.should_see("Preview of the 62 parsed matches", retries=100)
+    await user.should_see("0 new, 62 already in the database")
+    user.find(marker="import-button").click()
+    await user.should_see(f"{FIXTURE_NAME}: 0 new matches, 62 already present")
+
+
+async def test_import_match_history_page(filled_db, user: User, history_html):
+    """The newer match history page (profiel.knltb.nl) is recognised and imported next to the old pages."""
+    await user.open("/import")
+    upload = next(iter(user.find(kind=ui.upload).elements))
+    name = "made_up_history_2026-2027.html"
+    await upload.handle_uploads([ui.upload.SmallFileUpload(name, "text/html", history_html)])
+    await user.should_see("Olaf Goudvink · 2026 - 2027 · 6 matches (1 walkovers) · 6 new, 0 already in the database",
+                          retries=100)
+    await user.should_see("all checks ok")
+    await user.should_see("Rating changes · The page shows rating changes only for the logged-in player", retries=5)
+    user.find(marker="import-button").click()
+    await user.should_see(f"{name}: 6 new matches, 0 already present")
+    with db.session_scope(filled_db) as s:
+        assert s.query(db.Match).count() == 62 + 6
+        # Daan (logged in when the page was saved) is the stored Daan, found by name
+        assert s.query(db.Player).filter(db.Player.name == "Daan Duinroos").count() == 1
+
+
+async def test_own_page_with_a_missing_page(filled_db, user: User, own_history_html):
+    """Your own match history, page 1 of 2: imported only after 'Import anyway', with a note to save page 2."""
+    await user.open("/import")
+    upload = next(iter(user.find(kind=ui.upload).elements))
+    await upload.handle_uploads([ui.upload.SmallFileUpload("own.html", "text/html", own_history_html)])
+    await user.should_see("Daan Duinroos · 2026 - 2027 · 10 matches (1 walkovers)", retries=100)
+    await user.should_see("Missing: page 2")
+    await user.should_see("Import anyway")
+    await user.should_not_see(marker="import-button")
+
+
+async def test_script_file_gives_a_line_per_season(empty_db, user: User, history_html):
+    """A file from the browser script (every season of a player) becomes one line per season; the
+    Import page offers that script to copy."""
+    from conftest import export_file, main_of
+    await user.open("/import")
+    await user.should_see("Save every season and page in one go")
+    await user.should_see(marker="copy-bookmarklet")
+    data = export_file("https://profiel.knltb.nl/profiel/003FAKE00000002AAA/wedstrijdgeschiedenis?sport=Padel",
+                       [("Seizoen 2026-2027", main_of(history_html)), ("Seizoen 2025-2026", main_of(history_html))])
+    upload = next(iter(user.find(kind=ui.upload).elements))
+    await upload.handle_uploads([ui.upload.SmallFileUpload("olaf.html", "text/html", data.encode())])
+    await user.should_see("olaf.html · 2026 - 2027", retries=100)
+    await user.should_see("olaf.html · 2025 - 2026")
+    await user.should_see("Import 2 seasons")
+
+
+def test_uploaded_pages_are_put_together(history_page):
+    """Pages of one match history (same player and season) uploaded one by one become one entry."""
+    from padel.pages.import_data import add_file
+    first, second = copy.deepcopy(history_page), copy.deepcopy(history_page)
+    first.matches, second.matches = first.matches[:3], second.matches[3:]
+    first.page_count = second.page_count = 2
+    second.page_no, second.page_numbers = 2, [2]
+    files = []
+    add_file(files, "p1.html", first)
+    add_file(files, "p2.html", second)
+    assert len(files) == 1 and files[0]["name"] == "p1.html + p2.html"
+    assert files[0]["page"].page_numbers == [1, 2] and len(files[0]["page"].matches) == 6
+    add_file(files, "p2.html", second)          # the same file again replaces it
+    assert files[0]["names"] == ["p1.html", "p2.html"] and len(files[0]["page"].matches) == 6
+    add_file(files, "old.html", copy.deepcopy(history_page).__class__(kind="fragment"))
+    assert len(files) == 2
+
+
+async def test_side_annotation_is_saved(filled_db, user: User):
+    await user.open("/annotations")
+    await user.should_see("Only matches without a side (57 of 58)")
+    with db.session_scope(filled_db) as s:
+        assert s.query(db.MatchAnnotation).filter(db.MatchAnnotation.side.isnot(None)).count() == 1
+
+
+async def test_data_checks_with_unmarked_genders(filled_db, user: User):
+    """A flagged match whose players' genders are partly unmarked (NaN in the frame) must not crash."""
+    with db.session_scope(filled_db) as s:
+        m = s.query(db.Match).filter(db.Match.walkover.is_(False), db.Match.reported_change < 0).first()
+        m.reported_change -= 0.01                       # force a 'check' flag
+        db.set_player_gender(s, m.team1_p1, "M")         # one gender known, the rest missing
+    kit.refresh()
+    await user.open("/checks")
+    await user.should_see("Flagged 'check'")
+    await user.should_see("Gender constants")
+
+
+async def test_annotations_show_inferred_genders(filled_db, user: User):
+    await user.open("/annotations")
+    user.find("Genders").click()
+    await user.should_see("inferred: Padel HD", retries=5)
+
+
+async def test_cut_off_file_needs_a_confirmation(empty_db, user: User, html):
+    """F14: a file with fewer matches than its header says is only imported after ticking 'Import anyway'."""
+    await user.open("/import")
+    upload = next(iter(user.find(kind=ui.upload).elements))
+    await upload.handle_uploads([ui.upload.SmallFileUpload("cut.html", "text/html", html[:int(len(html) * 0.6)])])
+    await user.should_see("Import anyway", retries=100)
+    await user.should_not_see(marker="import-button")
+    user.find(marker="short-ok").click()
+    await user.should_see(marker="import-button")
+
+
+async def test_whatif_waits_for_four_players(filled_db, user: User):
+    """I11: with only 'me' filled in, the calculator asks for the other three instead of showing a result."""
+    await user.open("/whatif")
+    await user.should_see("Pick 3 more players")
+    await user.should_not_see("Break-even margin")
+
+
+async def test_player_link_sets_the_perspective(filled_db, user: User):
+    """I2: /?player=<id> (what a name in a table links to) shows that player and offers 'Compare with me'."""
+    with db.session_scope(filled_db) as s:
+        me = db.get_me_id(s)
+        other = s.query(db.Player).filter(db.Player.name == "Pepijn Merelveld").one().id
+    await user.open(f"/?player={other}")
+    await user.should_see("Pepijn Merelveld", marker="player-name")
+    await user.should_see(marker="compare-with-me")
+    await user.open(f"/compare?player={me}&with={other}")
+    await user.should_see("Daan Duinroos and Pepijn Merelveld")
+    await user.open(f"/?player={me}")
+    await user.should_see("Daan Duinroos", marker="player-name")
+    await user.should_not_see(marker="compare-with-me")
+    await user.open("/?player=nonsense")                 # ignored
+    await user.should_see("Daan Duinroos", marker="player-name")
+
+
+async def test_leaderboard_remembers_its_settings(filled_db, user: User):
+    """I3: cutoffs, columns and sort survive a new visit (they are stored in the settings table)."""
+    await user.open("/leaderboard")
+    await user.should_see("2 of 100 players · at least 10 matches")
+    next(iter(user.find(marker="min-matches").elements)).set_value(3)
+    await user.should_see("at least 3 matches")
+    await user.open("/leaderboard")
+    await user.should_see("at least 3 matches")
+    with db.session_scope(filled_db) as s:
+        assert db.get_json_setting(s, "ui_leaderboard")["min_matches"] == 3
+
+
+def test_prefs_ignore_unknown_and_wrongly_typed_values(db_url, monkeypatch):
+    """I3: a saved state from an older version can never break a page."""
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    with db.session_scope(db_url) as s:
+        db.set_json_setting(s, "ui_x", {"n": 5, "cols": "not a list", "gone": 1, "rate": 4})
+    assert kit.load_prefs("x", {"n": 10, "cols": ["a"], "rate": 4.0}) == {"n": 5, "cols": ["a"], "rate": 4}
+    assert kit.load_prefs("nothing_saved", {"n": 10}) == {"n": 10}
+    kit.save_prefs("x", {"n": 7})
+    assert kit.load_prefs("x", {"n": 10}) == {"n": 7}
+
+
+async def test_scouting_group_flow(filled_db, user: User):
+    """N1: make a group, put players in it, and see them lined up against me."""
+    await user.open("/scouting")
+    await user.should_see("No groups yet")
+    user.find(marker="group-name").type("HD5 Zilverdam")
+    user.find(marker="group-add").click()
+    await user.should_see("This group has no players yet")
+    with db.session_scope(filled_db) as s:
+        gid = next(iter(db.load_groups(s)))
+        me = db.get_me_id(s)
+        t = metrics.player_table(db.load_matches_df(s), me)
+        ids = [int(x) for x in pd.concat([t["opp1_id"], t["opp2_id"]]).value_counts().index[:6]]
+    next(iter(user.find(marker="group-members").elements)).set_value(ids)
+    await user.should_see("The players")
+    await user.should_see("Pairs against me")
+    with db.session_scope(filled_db) as s:
+        group = db.load_groups(s)[gid]
+        assert (group["name"], group["members"], group["roster"]) == ("HD5 Zilverdam", sorted(ids), [])
+    await user.open("/leaderboard")           # the group is a filter on the leaderboard
+    await user.should_see(marker="group")
+
+
+async def test_scouting_group_from_a_tournament_page(filled_db, category_page, user: User):
+    """FB3: a saved category page becomes a group with its registered teams."""
+    with db.session_scope(filled_db) as s:
+        importer.import_category(s, copy.deepcopy(category_page))
+    kit.refresh()
+    await user.open("/scouting")
+    await user.should_see("Registered teams")
+    await user.should_see("34 players in 17 teams")
+    await user.should_see(marker="roster")
+    await user.should_see("Teams against me")
+    await user.should_see(marker="pairs")
+    await user.should_see(marker="tournament-upload")
+
+
+async def test_whatif_opens_with_the_players_in_the_url(filled_db, user: User):
+    """A5: /whatif?a=..&b=.. (the links on Compare and Scouting) fills the four players in."""
+    with db.session_scope(filled_db) as s:
+        me = db.get_me_id(s)
+        t = metrics.player_table(db.load_matches_df(s), me)
+        partner = int(t["partner_id"].iloc[0])
+        o1, o2 = int(t["opp1_id"].iloc[0]), int(t["opp2_id"].iloc[0])
+    await user.open(f"/whatif?a={me},{partner}&b={o1},{o2}")
+    await user.should_see("Break-even margin")
+    await user.should_see("Team A win chance")
+    await user.open(f"/whatif?a={me}&b={o1}")
+    await user.should_see("Pick 2 more players")
+    await user.open(f"/compare?with={o1}")
+    await user.should_see(marker="to-whatif")
+
+
+async def test_leaderboard_builds_many_players_in_the_background(filled_db, user: User, monkeypatch):
+    """F12: a big build shows a note at once and the table when it is ready, also on the first load."""
+    from padel.pages import leaderboard
+    monkeypatch.setattr(leaderboard, "SLOW_BUILD_PLAYERS", 0)
+    await user.open("/leaderboard")
+    await user.should_see("2 of 100 players · at least 10 matches", retries=100)

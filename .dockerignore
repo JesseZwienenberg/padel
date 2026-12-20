@@ -1,0 +1,17 @@
+# Keep the container small, and never put personal data in it.
+.git
+.github
+.idea
+.venv
+venv
+data
+*.db
+.env
+tests
+scripts
+__pycache__
+*.pyc
+*.egg-info
+.pytest_cache
+.nicegui
+run.bat

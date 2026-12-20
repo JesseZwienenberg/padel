@@ -1,0 +1,94 @@
+# Runs the tests on every pull request. After a merge into main it also puts
+# the new version online: it builds the container, stores it in Artifact
+# Registry and deploys it to Cloud Run. The one-time Google Cloud setup this
+# needs is in the hub repo: deploy/GO_ONLINE.md.
+name: Test and deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  PROJECT_ID: personal-apps-515116
+  REGION: europe-west4
+  SERVICE: padel
+  IMAGE: europe-west4-docker.pkg.dev/personal-apps-515116/apps/padel
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: padel_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      # Also run the database tests on Postgres, the database the online version uses.
+      TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/padel_test
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[dev]"
+      - run: pytest -q
+
+  deploy:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write   # lets GitHub sign in to Google Cloud without a stored key
+    concurrency:
+      group: deploy-padel
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: projects/163321637486/locations/global/workloadIdentityPools/github/providers/github
+          service_account: github-deployer@personal-apps-515116.iam.gserviceaccount.com
+
+      - uses: google-github-actions/setup-gcloud@v3
+
+      - name: Build and store the container
+        run: |
+          gcloud auth configure-docker europe-west4-docker.pkg.dev --quiet
+          docker build -t "$IMAGE:$GITHUB_SHA" .
+          docker push "$IMAGE:$GITHUB_SHA"
+
+      - name: Deploy to Cloud Run
+        # --iap: only Google accounts you allowed get in (everyone else is
+        # stopped by Google before the app even starts).
+        # --max-instances 1 and --min-instances 0: at most one copy runs, and
+        # none while nobody uses the app. IDLE_MINUTES pauses forgotten tabs.
+        run: |
+          gcloud run deploy "$SERVICE" \
+            --image="$IMAGE:$GITHUB_SHA" \
+            --project="$PROJECT_ID" \
+            --region="$REGION" \
+            --service-account="apps-runtime@$PROJECT_ID.iam.gserviceaccount.com" \
+            --no-allow-unauthenticated \
+            --iap \
+            --min-instances=0 \
+            --max-instances=1 \
+            --concurrency=80 \
+            --cpu=1 \
+            --memory=1Gi \
+            --timeout=3600 \
+            --session-affinity \
+            --cpu-boost \
+            --set-env-vars="IDLE_MINUTES=20" \
+            --set-secrets="DATABASE_URL=padel-database-url:latest,PADEL_STORAGE_SECRET=padel-storage-secret:latest" \
+            --quiet

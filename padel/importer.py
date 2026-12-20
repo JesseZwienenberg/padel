@@ -1,0 +1,578 @@
+"""Validation and idempotent import of parsed pages. No Streamlit imports."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from itertools import permutations
+
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session
+
+from padel import db
+from padel import rating
+from padel.parser import CategoryPage, ParsedMatch, ParsedPage, ParsedPlayer, owner_view, season_start_year
+
+CHAIN_TOLERANCE = 0.00015   # two numbers rounded to 4 decimals
+
+
+def formula_applies(season: str | None, formula_from: str | None) -> bool:
+    a, b = season_start_year(season), season_start_year(formula_from)
+    if a is None or b is None:
+        return False
+    return a >= b
+
+
+# ------------------------------------------------------------------ de-duplication
+
+def dedupe_key(m: ParsedMatch) -> str:
+    """(date, sorted player ids per team, score), independent of whose page it came from."""
+    t1 = tuple(sorted(p.key for p in m.team1))
+    t2 = tuple(sorted(p.key for p in m.team2))
+    sets = list(m.sets)
+    if t2 < t1:
+        t1, t2 = t2, t1
+        sets = [(b, a) for a, b in sets]
+    score = " ".join(f"{a}-{b}" for a, b in sets) or "wo"
+    return f"{m.date.isoformat()}|{'+'.join(t1)}|{'+'.join(t2)}|{score}"
+
+
+def winner_change(m: ParsedMatch) -> float | None:
+    """The reported change, converted to the winners' perspective (<= 0)."""
+    if m.reported_change is None or m.owner_team is None or m.winner is None:
+        return None
+    return m.reported_change if m.owner_team == m.winner else -m.reported_change
+
+
+def predicted_owner_change(m: ParsedMatch, c: rating.GenderC = 0.0, genders=None) -> float | None:
+    if m.walkover or m.winner is None or m.owner_team is None:
+        return None
+    if any(p.rating is None for p in m.players):
+        return None
+    p = rating.predict([x.rating for x in m.team1], [x.rating for x in m.team2], m.sets,
+                       genders=genders, c=c, winner="a" if m.winner == 1 else "b",
+                       reported_winner_change=winner_change(m), retired=m.retired)
+    return p.change_a if m.owner_team == 1 else p.change_b
+
+
+# ------------------------------------------------------------------ chronological order
+
+def chronological(page: ParsedPage) -> tuple[list[ParsedMatch], list[dict], bool]:
+    """Oldest-first order of the page's matches, the remaining chain breaks, and whether
+    same-date matches had to be reordered to make the rating chain fit.
+
+    The page lists matches newest first, in the order the ratings were processed. That order is
+    kept; only when the chain breaks inside a run of same-date matches is that run re-ordered.
+    """
+    ordered = list(reversed(page.matches))
+    reordered = False
+
+    def view(m):
+        return owner_view(page, m)
+
+    def breaks(seq: list[ParsedMatch]) -> list[dict]:
+        out, prev, prev_m = [], None, None
+        for m in seq:
+            v = view(m)
+            if v is None:
+                continue
+            if prev is not None and abs(prev - v["start"]) > CHAIN_TOLERANCE:
+                out.append({"date": m.date.isoformat(), "event": m.event_name, "round": m.round,
+                            "expected_start": round(prev, 4), "actual_start": v["start"],
+                            "after": f"{prev_m.date.isoformat()} {prev_m.event_name} {prev_m.round}".strip()})
+            prev, prev_m = v["start"] + v["change"], m
+        return out
+
+    found = breaks(ordered)
+    if found:
+        i = 0
+        while i < len(ordered):
+            j = i
+            while j + 1 < len(ordered) and ordered[j + 1].date == ordered[i].date:
+                j += 1
+            if 1 < j - i + 1 <= 6:
+                best, best_n = None, len(breaks(ordered))
+                for perm in permutations(ordered[i:j + 1]):
+                    cand = ordered[:i] + list(perm) + ordered[j + 1:]
+                    n = len(breaks(cand))
+                    if n < best_n:
+                        best, best_n = cand, n
+                if best is not None:
+                    ordered, reordered = best, True
+            i = j + 1
+        found = breaks(ordered)
+    return ordered, found, reordered
+
+
+# ------------------------------------------------------------------ validation
+
+def validate(page: ParsedPage, season: str | None = None, formula_from: str | None = None,
+             c: rating.GenderC = 0.0) -> dict:
+    """Validation report: {'checks': [{name, status, detail, items}], 'ok': bool}.
+
+    status is 'ok', 'info', 'warning' or 'error'. Only parse errors block an import.
+    """
+    checks: list[dict] = []
+
+    def add(name, status, detail, items=None):
+        checks.append({"name": name, "status": status, "detail": detail, "items": items or []})
+
+    for e in page.errors:
+        add("Parse", "error", e)
+    if page.errors:
+        return {"checks": checks, "ok": False}
+
+    season = season or (page.season.label if page.season else None)
+    formula_from = formula_from or db.DEFAULT_FORMULA_FROM_SEASON
+    played = [m for m in page.matches if not m.walkover]
+    walkovers = len(page.matches) - len(played)
+
+    if page.skipped:
+        add("Skipped entries", "warning", f"{len(page.skipped)} entries were skipped.", page.skipped)
+
+    # 1. match count vs header
+    hdr = page.season
+    if hdr and hdr.n_matches is not None:
+        n = len(page.matches)
+        detail = f"{n} matches parsed ({walkovers} walkovers), header says {hdr.n_matches}."
+        add("Match count", "ok" if n == hdr.n_matches else "warning", detail)
+    else:
+        add("Match count", "info", f"{len(page.matches)} matches parsed; no header count to compare with.")
+
+    # 2. rating chain
+    ordered, breaks, reordered = chronological(page)
+    views = [v for v in (owner_view(page, m) for m in ordered) if v]
+    if not views:
+        add("Rating chain", "warning", "No owner ratings found, so the chain could not be checked.")
+    elif breaks:
+        add("Rating chain", "warning", f"{len(breaks)} break(s) in the owner's rating chain.", breaks)
+    else:
+        note = " Same-date matches were re-ordered to fit the chain." if reordered else ""
+        add("Rating chain", "ok", f"All {len(views)} rated matches chain together to 4 decimals.{note}")
+
+    # 3. start / end rating vs header
+    if views and hdr:
+        final = views[-1]["start"] + views[-1]["change"]
+        if hdr.end_rating is not None:
+            ok = abs(final - hdr.end_rating) <= CHAIN_TOLERANCE
+            if page.layout == "history":    # seen to lag behind the matches on that page
+                add("End rating", "ok" if ok else "info",
+                    f"Rating after the last match {final:.4f}, current rating on the page {hdr.end_rating:.4f}."
+                    + ("" if ok else " The page's current rating does not always include its newest matches."))
+            else:
+                add("End rating", "ok" if ok else "warning",
+                    f"Rating after the last match {final:.4f}, header end rating {hdr.end_rating:.4f}.")
+        if hdr.start_rating is not None:
+            first = views[0]["start"]
+            ok = abs(first - hdr.start_rating) <= CHAIN_TOLERANCE
+            pages_missing = page.layout == "history" and page.page_count > len(page.page_numbers)
+            add("Start rating", "ok" if ok else "info",
+                f"Rating at the first match {first:.4f}, header start rating {hdr.start_rating:.4f}."
+                + ("" if ok else " The earlier matches are on a page that is not here." if pages_missing
+                   else " The rating was reset between the season start and the first match."))
+
+    # 3b. match history page: most changes are worked out, not shown
+    if page.layout == "history":
+        shown = sum(1 for m in played if m.reported_change is not None and not m.change_derived)
+        derived = sum(1 for m in played if m.change_derived)
+        unknown = [m for m in played if m.reported_change is None]
+        who = page.owner_name or "the owner"
+        detail = (f"The page shows rating changes only for the logged-in player ({shown} here); {derived} "
+                  f"were worked out from {who}'s rating before the next match.")
+        if unknown:
+            detail += (f" {len(unknown)} without a known change (not rated yet, the newest rated match, or a "
+                       "league match, which shows the league's own rating): a later page fills it in.")
+        add("Rating changes", "info", detail,
+            [{"date": m.date.isoformat(), "event": m.event_name, "round": m.round, "score": m.score_text,
+              "why": "not rated yet" if all(p.rating is None for p in m.players)
+              else "league match" if m.event_type == "league" else "newest rated match"}
+             for m in unknown])
+        if page.page_count > len(page.page_numbers):
+            missing = sorted(set(range(1, page.page_count + 1)) - set(page.page_numbers))
+            add("Pages", "warning",
+                f"The match history has {page.page_count} pages and only page "
+                f"{', '.join(map(str, page.page_numbers))} is here. Missing: page {', '.join(map(str, missing))}. "
+                "Click the page number at the bottom of the list, save that page too and upload all pages "
+                "together: they are put together into one season.")
+
+    # 4. formula
+    if formula_applies(season, formula_from):
+        items, n = [], 0
+        for m in played:
+            pred = predicted_owner_change(m, c)
+            if pred is None or m.reported_change is None:
+                continue
+            n += 1
+            if rating.is_mismatch(m.reported_change, pred):
+                items.append({"date": m.date.isoformat(), "event": m.event_name, "round": m.round,
+                              "score": m.score_text, "reported": m.reported_change,
+                              "predicted": round(pred, 4)})
+        add("Formula", "ok" if not items else "warning",
+            f"{n - len(items)} of {n} reported changes match the formula"
+            + (f"; {len(items)} flagged 'check' (gender-asymmetric match or data issue)." if items else "."),
+            items)
+    else:
+        add("Formula", "info", f"Season {season} is before {formula_from}: no predictions are made.")
+
+    # 4b. dates taken from another match of the same event
+    inferred = [m for m in page.matches if m.date_inferred]
+    if inferred:
+        add("Dates", "info",
+            f"{len(inferred)} match(es) had no date on the page; the date of another match of the same "
+            "event was used.",
+            [{"date": m.date.isoformat(), "event": m.event_name, "round": m.round, "score": m.score_text}
+             for m in inferred])
+
+    # 5. identities
+    missing = sorted({p.name for m in page.matches for p in m.players if not p.member_no})
+    if missing and page.layout == "history":
+        add("Player ids", "info",
+            f"The page shows no member numbers. {len(missing)} player(s) are not stored with one (new players, "
+            "or known by name only); they are recognised by their KNLTB profile and name.", missing)
+    elif missing:
+        add("Player ids", "warning",
+            f"{len(missing)} player(s) without a member number; they are matched by name.", missing)
+    if not page.member_no and not (page.layout == "history" and page.owner_name):
+        add("Owner", "warning", "The page owner could not be identified; pick the owner before importing.")
+    return {"checks": checks, "ok": True}
+
+
+# ------------------------------------------------------------------ import
+
+def count_new(session: Session, page: ParsedPage) -> tuple[int, int]:
+    """(matches of the page that are not in the database yet, matches that are), for the preview:
+    what an import would add, before anything is written."""
+    resolve_players(session, page)
+    stored = set(session.execute(select(db.Match.dedupe_key)).scalars())
+    tails = {k.split("|", 1)[1] for k in stored}
+    new = 0
+    for m in page.matches:
+        key = dedupe_key(m)
+        # a match whose date was inferred may be stored under the real date (see _same_match_other_date)
+        if key not in stored and not (m.date_inferred and key.split("|", 1)[1] in tails):
+            new += 1
+    return new, len(page.matches) - new
+
+
+def score_conflicts(session: Session, page: ParsedPage) -> list[dict]:
+    """Matches of the page that look like a stored match with a corrected score: the same date and
+    the same four players, another score, while the stored score is not on this page at all (two
+    matches between the same pairs on one day are both on the page, and are left alone).
+
+    Each: {"match": the parsed match, "stored": the stored db.Match, "key": the page match's key}.
+    The page owner must be one of the players of every match on a page, so a score that is no longer
+    on it was changed on the site."""
+    resolve_players(session, page)
+    keys = {dedupe_key(m): m for m in page.matches}
+    stored_keys = set(session.execute(select(db.Match.dedupe_key)).scalars())
+    out = []
+    for key, m in keys.items():
+        if key in stored_keys:
+            continue
+        prefix = key.rsplit("|", 1)[0] + "|"
+        for other in session.execute(select(db.Match).where(
+                db.Match.dedupe_key.startswith(prefix, autoescape=True))).scalars():
+            if other.dedupe_key not in keys:
+                out.append({"match": m, "stored": other, "key": key})
+                break
+    return out
+
+
+def _update_score(match: db.Match, m: ParsedMatch, key: str, rows: list) -> None:
+    """Give a stored match the corrected score of the page. The row keeps its id, so its annotations
+    stay; the teams are stored the way this page lists them, with everything that depends on that
+    orientation (sets, winner, ratings) written together."""
+    match.dedupe_key, match.score_text, match.sets = key, m.score_text, [list(s) for s in m.sets]
+    match.team1_p1, match.team1_p2, match.team2_p1, match.team2_p2 = (r.id for r in rows)
+    match.team1_p1_rating, match.team1_p2_rating = m.team1[0].rating, m.team1[1].rating
+    match.team2_p1_rating, match.team2_p2_rating = m.team2[0].rating, m.team2[1].rating
+    match.team1_name, match.team2_name = m.team1_name, m.team2_name
+    match.winner, match.reported_change = m.winner, winner_change(m)
+    match.walkover, match.retired = m.walkover, m.retired
+
+
+def report_status(report: dict) -> str:
+    """The worst status of a validation report: 'error', 'warning' or 'ok' ('info' counts as ok)."""
+    statuses = {c["status"] for c in report.get("checks", [])}
+    return "error" if "error" in statuses else "warning" if "warning" in statuses else "ok"
+
+INFERRED_DATE_WINDOW = 10   # days: an inferred date and the real one are the same tournament
+
+
+def _same_match_other_date(session: Session, m: ParsedMatch, key: str, used: set[int]) -> db.Match | None:
+    """The stored match with the same players and score when a date was inferred on either side.
+
+    The dedupe key holds the date. A match without a date on the page gets the date of another match
+    of the event (`parser._infer_missing_dates`), which could differ from what another player's page
+    gives. So: a match with an inferred date reuses a stored match with the same players and score
+    within a few days; and a dated match takes over a stored one whose date was inferred, which then
+    gets the real date.
+    """
+    tail = "|" + key.split("|", 1)[1]
+    for other in session.execute(select(db.Match).where(
+            db.Match.dedupe_key.endswith(tail, autoescape=True))).scalars():
+        if other.id in used or abs((other.date - m.date).days) > INFERRED_DATE_WINDOW:
+            continue        # `used`: already matched to another match of this page, so a different match
+        if m.date_inferred:
+            return other
+        if other.date_inferred:
+            other.date, other.dedupe_key, other.date_inferred = m.date, key, False
+            return other
+    return None
+
+@dataclass
+class ImportResult:
+    owner_player_id: int | None
+    season: str
+    n_matches: int
+    n_new: int
+    n_existing: int
+    n_players_new: int
+    report: dict = field(default_factory=dict)
+    n_updated: int = 0          # stored matches whose corrected score was taken over
+
+
+# ------------------------------------------------------------------ players of a match history page
+
+def _norm_name(name: str | None) -> str:
+    return " ".join((name or "").split()).lower()
+
+
+def _last_seen(session: Session, player_id: int) -> tuple[float | None, object]:
+    """(rating in the player's most recent stored match, its date): to tell two players of one name apart."""
+    slots = [(db.Match.team1_p1, "team1_p1_rating"), (db.Match.team1_p2, "team1_p2_rating"),
+             (db.Match.team2_p1, "team2_p1_rating"), (db.Match.team2_p2, "team2_p2_rating")]
+    match = session.execute(select(db.Match).where(or_(*(col == player_id for col, _ in slots)))
+                            .order_by(db.Match.date.desc(), db.Match.id.desc()).limit(1)).scalar_one_or_none()
+    if match is None:
+        return None, None
+    attr = next(r for col, r in slots if getattr(match, col.key) == player_id)
+    return getattr(match, attr), match.date
+
+
+def _closeness(session: Session, player_id: int, rating: float | None) -> tuple[float, int]:
+    """Sort key among stored players of one name: the closest last rating first, then the most recent."""
+    last, day = _last_seen(session, player_id)
+    gap = abs(last - rating) if last is not None and rating is not None else float("inf")
+    return gap, -(day.toordinal() if day else 0)
+
+
+def resolve_players(session: Session, page: ParsedPage, extra: list[ParsedPlayer] = ()) -> dict[int, db.Player]:
+    """Match the players of a match history page to the stored players. Reads only.
+
+    That page shows no member numbers (only the owner's, in the header), so each player is found by
+    their KNLTB profile id (stored after the first import of such a page), else by name: one stored
+    player of that name, else the one whose last stored rating is closest. A stored player with another
+    profile id, or with another member number than the page gives, is someone else. Every player found
+    gets the stored member number (or none, for a player known by name only), so the de-duplication
+    key of a match is the same as when it came from an old Rating page.
+
+    Returns {id(parsed player): stored player}. Old Rating pages are left alone (they have member numbers).
+    """
+    if page.layout != "history":
+        return {}
+    entries = [p for m in page.matches for p in m.players] + [p for p in extra if p is not None]
+    rows = session.execute(select(db.Player)).scalars().all()
+    by_pid = {r.profile_id: r for r in rows if r.profile_id}
+    by_no = {r.member_no: r for r in rows if r.member_no}
+    by_name: dict[str, list[db.Player]] = {}
+    for r in rows:
+        by_name.setdefault(_norm_name(r.name), []).append(r)
+
+    # one person can appear in several matches: resolve each person once, with any rating they have
+    people: dict[str, list[ParsedPlayer]] = {}
+    for p in entries:
+        people.setdefault(p.profile_id or p.member_no or "name:" + _norm_name(p.name), []).append(p)
+    claimed: dict[int, str] = {}        # stored player -> the person on this page matched to them
+    found: dict[int, db.Player] = {}
+    for who, ps in people.items():
+        p = ps[0]
+        member_no = next((x.member_no for x in ps if x.member_no), None)
+        profile_id = next((x.profile_id for x in ps if x.profile_id), None)
+        rating = next((x.rating for x in ps if x.rating is not None), None)
+        row = by_no.get(member_no) if member_no else None
+        if row is None and profile_id in by_pid:
+            row = by_pid[profile_id]
+            if member_no and row.member_no and row.member_no != member_no:
+                row = None
+        if row is None:
+            cands = [r for r in by_name.get(_norm_name(p.name), [])
+                     if (r.profile_id is None or r.profile_id == profile_id)
+                     and not (member_no and r.member_no and r.member_no != member_no)
+                     and claimed.get(r.id, who) == who]
+            if len(cands) > 1:
+                cands.sort(key=lambda r: _closeness(session, r.id, rating))
+            row = cands[0] if cands else None
+        if row is None:
+            continue
+        claimed[row.id] = who
+        for x in ps:
+            found[id(x)] = row
+            x.member_no = row.member_no
+    return found
+
+
+def _get_or_create_player(session: Session, p: ParsedPlayer, cache: dict, counter: list,
+                          known: dict[int, db.Player] | None = None) -> db.Player:
+    if p.key in cache:
+        return cache[p.key]
+    if known is not None:
+        # match history page: `resolve_players` found the stored player, or there is none (a player of
+        # the same name it turned down is someone else); a profile id can only be from earlier in this import
+        row = known.get(id(p))
+        if row is None and p.profile_id:
+            row = session.execute(select(db.Player).where(db.Player.profile_id == p.profile_id)).scalar_one_or_none()
+    elif p.member_no:
+        row = session.execute(select(db.Player).where(db.Player.member_no == p.member_no)).scalar_one_or_none()
+    else:
+        row = session.execute(select(db.Player).where(
+            db.Player.member_no.is_(None), db.Player.name == p.name)).scalars().first()
+    if row is None:
+        row = db.Player(name=p.name, member_no=p.member_no, profile_id=p.profile_id)
+        session.add(row)
+        session.flush()
+        counter[0] += 1
+    elif p.name and row.name != p.name:
+        row.name = p.name   # names can change; gender and notes are manual and never touched
+    if p.profile_id and row.profile_id is None and session.execute(
+            select(db.Player.id).where(db.Player.profile_id == p.profile_id)).first() is None:
+        row.profile_id = p.profile_id
+    cache[p.key] = row
+    return row
+
+
+def _fill_ratings(match: db.Match, rows: list[db.Player], m: ParsedMatch) -> None:
+    """A stored match without ratings (saved before the site had rated it) gets the ratings on this page."""
+    on_page = {r.id: p.rating for r, p in zip(rows, m.players) if p.rating is not None}
+    for slot in ("team1_p1", "team1_p2", "team2_p1", "team2_p2"):
+        if getattr(match, f"{slot}_rating") is None and getattr(match, slot) in on_page:
+            setattr(match, f"{slot}_rating", on_page[getattr(match, slot)])
+
+
+def import_page(session: Session, page: ParsedPage, filename: str = "", season: str | None = None,
+                owner_member_no: str | None = None, owner_name: str | None = None,
+                update_scores: bool = False) -> ImportResult:
+    """Import a parsed page. Idempotent; never touches match_annotations or manual player fields.
+
+    `update_scores`: a match that looks like a stored one with a corrected score (`score_conflicts`)
+    updates that stored match instead of being added next to it. Off by default: nothing stored is
+    rewritten unless the user asked for it."""
+    if page.errors:
+        raise ValueError("; ".join(page.errors))
+    season = season or (page.season.label if page.season else None)
+    if not season:
+        raise ValueError("No season: a bare match-list fragment needs the season to be given.")
+    if owner_member_no:
+        page.member_no = owner_member_no
+    if owner_name and not page.owner_name:
+        page.owner_name = owner_name
+
+    history = page.layout == "history"
+    owner_p = None
+    if page.member_no or (history and page.owner_name):     # a match history page names its owner
+        name = page.owner_name
+        if not name:
+            name = next((p.name for m in page.matches for p in m.players if p.member_no == page.member_no),
+                        f"Member {page.member_no}")
+        owner_p = ParsedPlayer(name=name, member_no=page.member_no, profile_id=page.profile_id)
+    known = resolve_players(session, page, [owner_p]) if history else None
+    report = validate(page, season, db.get_formula_from_season(session), db.get_gender_constants(session))
+    cache: dict[str, db.Player] = {}
+    new_players = [0]
+
+    owner = None
+    if owner_p is not None:
+        owner = _get_or_create_player(session, owner_p, cache, new_players, known)
+        if page.kind == "page":
+            if page.profile_guid:
+                owner.profile_guid = page.profile_guid
+            if not history:
+                owner.level, owner.next_level = page.level, page.next_level
+                owner.next_level_from, owner.current_rating = page.next_level_from, page.current_rating
+            elif page.season is not None and page.season.is_current:
+                # the match history page shows the level of the chosen season and no next year's level
+                owner.level, owner.current_rating = page.level, page.current_rating
+            owner.header_seen_at = db.utcnow()
+
+    ordered, _, _ = chronological(page)
+    n_new = n_existing = n_updated = 0
+    used: set[int] = set()      # stored matches already matched to a match of this page
+    corrected = {x["key"]: x["stored"] for x in score_conflicts(session, page)} if update_scores else {}
+    for order, m in enumerate(ordered):
+        rows = [_get_or_create_player(session, p, cache, new_players, known) for p in m.players]
+        key = dedupe_key(m)
+        match = session.execute(select(db.Match).where(db.Match.dedupe_key == key)).scalar_one_or_none()
+        if match is None:
+            match = _same_match_other_date(session, m, key, used)
+        if match is None and key in corrected and corrected[key].id not in used:
+            match = corrected[key]
+            _update_score(match, m, key, rows)
+            n_updated += 1
+        if match is None:
+            match = db.Match(
+                dedupe_key=key, date=m.date, season=season, event_name=m.event_name, draw=m.draw,
+                round=m.round, match_code=m.match_code, event_type=m.event_type, location=m.location,
+                duration_min=m.duration_min, score_text=m.score_text, sets=[list(s) for s in m.sets],
+                team1_p1=rows[0].id, team1_p2=rows[1].id, team2_p1=rows[2].id, team2_p2=rows[3].id,
+                team1_p1_rating=m.team1[0].rating, team1_p2_rating=m.team1[1].rating,
+                team2_p1_rating=m.team2[0].rating, team2_p2_rating=m.team2[1].rating,
+                team1_name=m.team1_name, team2_name=m.team2_name, winner=m.winner,
+                reported_change=winner_change(m), walkover=m.walkover, retired=m.retired, source_order=order,
+                date_inferred=m.date_inferred,
+            )
+            session.add(match)
+            session.flush()
+            n_new += 1
+        else:
+            n_existing += 1
+            if match.reported_change is None and winner_change(m) is not None:
+                match.reported_change = winner_change(m)
+            if match.retired is None or m.retired:      # fills matches imported before it was parsed
+                match.retired = m.retired
+            _fill_ratings(match, rows, m)
+        used.add(match.id)
+        if owner is not None:
+            po = session.get(db.PlayerMatchOrder, (owner.id, match.id))
+            if po is None:
+                session.add(db.PlayerMatchOrder(player_id=owner.id, match_id=match.id, source_order=order))
+            else:
+                po.source_order = order
+
+    if owner is not None and page.season is not None:
+        ps = session.execute(select(db.PlayerSeason).where(
+            db.PlayerSeason.player_id == owner.id, db.PlayerSeason.season == season)).scalar_one_or_none()
+        if ps is None:
+            ps = db.PlayerSeason(player_id=owner.id, season=season)
+            session.add(ps)
+        ps.snapshot_guid = page.season.snapshot_guid
+        ps.start_rating, ps.end_rating = page.season.start_rating, page.season.end_rating
+        ps.n_matches = page.season.n_matches
+        ps.level, ps.next_level = page.level, page.next_level
+
+    if owner is not None and db.get_me_id(session) is None:
+        db.set_setting(session, "me_player_id", owner.id)
+
+    session.add(db.Import(filename=filename, imported_at=db.utcnow(),
+                          owner_player_id=owner.id if owner else None, season=season,
+                          n_matches=len(page.matches), n_new=n_new, validation_report=report))
+    session.flush()
+    return ImportResult(owner.id if owner else None, season, len(page.matches), n_new, n_existing,
+                        new_players[0], report, n_updated)
+
+
+# ------------------------------------------------------------------ tournament category page
+
+def category_group_name(page: CategoryPage) -> str:
+    return " · ".join(x for x in (page.tournament, page.category) if x)[:120] or "Tournament"
+
+
+def import_category(session: Session, page: CategoryPage) -> int:
+    """Make (or update) the group of a tournament category from its saved page: the registered teams
+    become the group's roster. Importing the same category again replaces the roster, so a list that
+    grew is simply saved and uploaded again. Returns the group id."""
+    if not page.ok:
+        raise ValueError("; ".join(page.errors) or "No registered players on this page.")
+    gid = db.create_group(session, category_group_name(page))
+    rows = [{"team": t, "slot": i, "name": p.name[:120], "club": (p.club or None) and p.club[:120],
+             "rating": p.rating, "seed": e.seed, "status": (e.status or None) and e.status[:60], "url": p.url}
+            for t, e in enumerate(page.entries, start=1) for i, p in enumerate(e.players, start=1)]
+    db.set_group_roster(session, gid, rows, page.starts_on)
+    return gid
