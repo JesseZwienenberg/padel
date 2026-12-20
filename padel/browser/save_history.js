@@ -5,8 +5,10 @@
 // one .html file to upload there.
 // It only reads what the page shows and does not use your login itself. Nothing leaves the page until you
 // tap one of the buttons, and "send" only goes to your own app (APP); receive_history.js is the other half.
+// The bookmark is a short loader that runs this file (browser.loader: Chrome on Android does not run a long
+// bookmark) and passes the app's address in padelAppOptions.app; a copied script has it filled in here.
 (async () => {
-  const APP = '';      // your app's address, filled in when you copy this on the Import page
+  const APP = '' || (window.padelAppOptions || {}).app || '';
   const opts = window.padelAppOptions || {};
   const pause = () => new Promise(r => setTimeout(r, opts.fast ? 300 : 1500 + Math.random() * 1500));
   const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -25,7 +27,33 @@
   const done = text => { delete box.dataset.busy; say(text); setTimeout(() => box.remove(), 15000); };
 
   if (!/wedstrijdgeschiedenis/i.test(location.pathname)) {
-    return done('Open a match history page first (Wedstrijdgeschiedenis, Padel tab), then run this again.');
+    // The Dashboard (or a player's profile) shows only the latest few matches: offer the page with all of
+    // them ("Alle wedstrijden"). A bookmark stops when the page changes, so it has to be started again there.
+    const site = 'https://profiel.knltb.nl';
+    const here = location.origin === site ? (location.pathname.match(/^\/profiel\/[^/]+/) || [''])[0] : '';
+    const link = [...document.querySelectorAll('a[href*="wedstrijdgeschiedenis"]')]
+      .map(a => new URL(a.href, location.href))
+      .find(u => u.origin === site && u.pathname.startsWith(here + '/wedstrijdgeschiedenis'));
+    const to = link || new URL(here + '/wedstrijdgeschiedenis', site);
+    to.searchParams.set('sport', 'Padel');
+    delete box.dataset.busy;
+    say('this page shows only the latest matches. Open all matches, then start the bookmark (psave) again there.');
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;margin-top:10px';
+    const go = document.createElement('a');
+    go.href = to.href;
+    go.textContent = 'Open all matches';
+    go.style.cssText = 'padding:10px 12px;border-radius:8px;background:#c8f04a;color:#1e1b4b;'
+      + 'font:600 14px/1.2 system-ui,sans-serif;text-decoration:none';
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.textContent = 'Close';
+    close.style.cssText = 'padding:10px 12px;border:0;border-radius:8px;background:rgba(255,255,255,.16);color:#fff;'
+      + 'font:600 14px/1.2 system-ui,sans-serif;cursor:pointer';
+    close.onclick = () => box.remove();
+    row.append(go, close);
+    box.appendChild(row);
+    return;
   }
   const sport = document.querySelector('nav button[aria-current="true"]');
   if (sport && !/padel/i.test(sport.textContent)) {

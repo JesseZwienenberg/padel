@@ -89,6 +89,6 @@ jobs:
             --timeout=3600 \
             --session-affinity \
             --cpu-boost \
-            --set-env-vars="IDLE_MINUTES=20" \
+            --set-env-vars="IDLE_MINUTES=20,PADEL_COMMIT=$GITHUB_SHA" \
             --set-secrets="DATABASE_URL=padel-database-url:latest,PADEL_STORAGE_SECRET=padel-storage-secret:latest" \
             --quiet

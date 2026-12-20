@@ -112,10 +112,12 @@ automatically at startup, on SQLite and Postgres, so there is nothing to do by h
 and page in one go") and make a Chrome bookmark of it, named `psave`. Copy it from the online app if you
 want to use it on your phone: it sends to the app it was copied from. Then, for every player:
 
-1. Open the player's **Wedstrijdgeschiedenis** (match history) on MijnKNLTB (profiel.knltb.nl), **Padel** tab.
+1. Open the player's **Wedstrijdgeschiedenis** (match history) on profiel.knltb.nl, **Padel** tab. Your own:
+   tap **Alle wedstrijden** on the Dashboard (the Dashboard itself shows only the latest matches; started
+   there, the bookmark offers a button to the full list).
 2. Start the bookmark. On a PC, click it. On an Android phone, tap the address bar, type `psave` and tap the
-   suggestion with the star (Chrome does not run it from the bookmarks menu). It goes through every season
-   and page at a calm pace (a few seconds a page).
+   suggestion with the star (Chrome does not run it from the bookmarks menu, and pressing Go searches
+   instead). It goes through every season and page at a calm pace (a few seconds a page).
 3. Tap **Send to padel app**: the Import page opens with one line per season. **Download file** gives the same
    as a file to upload yourself, for when sending does not work.
 4. Check the preview, then confirm. Each line is one season: player, season, matches, how many are new and
@@ -123,7 +125,10 @@ want to use it on your phone: it sends to the app it was copied from. Then, for 
    needs a look.
 
 It runs in your own browser, only reads the page and sends the matches to your own app, when you tap the
-button. The app itself still never contacts MijnKNLTB.
+button. The bookmark itself is short (Chrome on Android does not run a long one): it loads the script
+from this repository through jsDelivr, pinned to the version the app runs and checked by its hash, so
+the browser runs exactly that file or shows that it could not. **Copy script** gives the whole script,
+for the browser console on a PC. The app itself still never contacts the KNLTB site.
 
 **By hand, on a PC.** Choose **Padel** and the season, wait until the matches appear, save with Ctrl+S →
 "Webpage, Complete" and upload the `.html` on the **Import** page. The list shows 10 matches a page and only
@@ -143,8 +148,9 @@ rating page on MijnKNLTB for you to save by hand; the app itself never contacts 
 The match history page shows a rating change only next to the player who was logged in when it was
 saved (no change shown means 0). The page owner's other changes are worked out from their rating
 before the next match (the formula check then compares them with the formula, as before). League
-matches show the league's own rating, so their change is only known when it is yours, and the newest
-match waits for a later page. A match the site has not rated yet is imported without ratings and
+matches count like any other since KNLTB took the ratings over (December 2026); on pages saved before
+that they showed the league's own rating, which the app recognises and leaves out of the chain. The
+newest match waits for a later page. A match the site has not rated yet is imported without ratings and
 completed by a later page. That page also shows no
 member numbers: its players are matched to the stored ones by their KNLTB profile (remembered after
 the first import) and name, so matches already imported from old pages are recognised. The link in

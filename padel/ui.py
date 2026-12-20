@@ -141,7 +141,7 @@ def no_data(c: Ctx) -> bool:
     """Shows the 'import first' hint and returns True when the database is empty."""
     if not c.raw.empty:
         return False
-    theme.note("No matches yet. Import a saved MijnKNLTB rating page to get started.")
+    theme.note("No matches yet. Import a match history from profiel.knltb.nl to get started.")
     ui.button("Go to Import", icon="upload_file", on_click=lambda: ui.navigate.to("/import")).props(
         "unelevated rounded")
     return True

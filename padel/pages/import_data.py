@@ -12,7 +12,7 @@ from padel import ui as kit
 from padel.core import theme
 
 KIND = {"ok": "ok", "info": "info", "warning": "warning", "error": "error"}
-INTRO = ("Bring in a player's **Wedstrijdgeschiedenis** (match history) from MijnKNLTB. Easiest, on a phone or a "
+INTRO = ("Bring in a player's **Wedstrijdgeschiedenis** (match history) from profiel.knltb.nl. Easiest, on a phone or a "
          "PC: the bookmark below collects every season and page and sends them here. Or save the pages yourself "
          "on a PC: choose **Padel** and the season, wait for the matches, save with Ctrl+S → 'Webpage, "
          "Complete', do the same for every page (the list shows 10 matches a page) and upload them together. "
@@ -27,7 +27,9 @@ SAVE_ALL_HELP = """**Once: make the bookmark.** Tap **Copy bookmark** below, the
 
 **For every player:**
 
-1. Open a match history on MijnKNLTB, Padel tab: your own, or another player's (the links in the table below).
+1. Open a match history on profiel.knltb.nl, Padel tab. Your own: on the Dashboard tap **Alle wedstrijden**
+   (below your latest matches; the Dashboard itself shows only those). Another player's: the links in the table
+   below.
 2. Start the bookmark. *Phone:* tap the address bar, type **psave** and tap the suggestion with the star (from
    the bookmarks menu it does nothing). *PC:* click it.
 3. It goes through every season and page the way you would, a few seconds per page, and shows how far it is in
@@ -35,9 +37,9 @@ SAVE_ALL_HELP = """**Once: make the bookmark.** Tap **Copy bookmark** below, the
 4. Tap **Send to padel app**. This page opens with the matches: check them and tap **Import**.
 
 It only reads what the page shows, and sends it to this app only, when you tap the button. The app itself never
-contacts MijnKNLTB. If sending does not work, **Download file** gives you one file to upload here.
+contacts the KNLTB site. If sending does not work, **Download file** gives you one file to upload here.
 **Copy script** is the same thing for the browser console (F12 → Console)."""
-WAITING = ("Waiting for the matches from the MijnKNLTB tab… If nothing shows up here, go back to that tab and tap "
+WAITING = ("Waiting for the matches from the KNLTB tab… If nothing shows up here, go back to that tab and tap "
            "Send to padel app again, or download the file there and upload it below.")
 
 
@@ -82,7 +84,7 @@ def render() -> None:
             files.clear()
             kit.refresh()
             uploader.reset()
-            if from_site:       # a reload from here on no longer asks the MijnKNLTB tab for the same matches
+            if from_site:       # a reload from here on no longer asks the KNLTB tab for the same matches
                 ui.navigate.history.replace("/import")
                 ui.run_javascript("window.scrollTo(0, 0)")      # the result is at the top, above what you tapped
             previews.refresh()
@@ -137,7 +139,7 @@ def _save_all_help() -> None:
         ui.markdown(SAVE_ALL_HELP).classes("text-sm")
         with ui.row().classes("items-center gap-3"):
             ui.button("Copy bookmark", icon="content_copy", on_click=lambda: _copy(
-                browser.bookmarklet, "Bookmark copied: paste it as the URL of a new bookmark.")).props(
+                browser.loader, "Bookmark copied: paste it as the URL of a new bookmark.")).props(
                 "unelevated rounded").mark("copy-bookmarklet")
             ui.button("Copy script", icon="code", on_click=lambda: _copy(
                 browser.script, "Script copied: paste it in the console (F12) on the match history page.")).props(
