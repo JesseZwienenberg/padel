@@ -366,15 +366,45 @@ def test_other_files_give_one_page(html, history_html):
     assert len(empty) == 1 and "no seasons" in empty[0].errors[0]
 
 
-def test_bookmarklet_is_one_line_of_script():
+def node_check(code: str) -> None:
+    """The code is valid JavaScript (only checked when node is installed)."""
+    node = shutil.which("node")
+    if node:
+        res = subprocess.run([node, "--check", "-"], input=code, capture_output=True, text=True, encoding="utf-8")
+        assert res.returncode == 0, res.stderr
+
+
+@pytest.mark.parametrize("app_url", ["", "https://padel.example", "http://localhost:8081"])
+def test_bookmarklet_is_one_line_of_script(app_url):
     from padel import browser
-    b = browser.bookmarklet()
+    b = browser.bookmarklet(app_url)
     assert b.startswith("javascript:(async () => {") and "\n" not in b
     assert "%" not in b                     # a browser would read %xx in a bookmark as an escape
     assert not re.search(r"(?<!:)//", b)    # no comment left that would swallow the rest of the line
-    assert "wedstrijdgeschiedenis" in browser.script()
-    node = shutil.which("node")
-    if node:
-        for code in (b[len("javascript:"):], browser.script()):
-            res = subprocess.run([node, "--check", "-"], input=code, capture_output=True, text=True)
-            assert res.returncode == 0, res.stderr
+    assert "wedstrijdgeschiedenis" in browser.script(app_url)
+    for code in (b[len("javascript:"):], browser.script(app_url)):
+        node_check(code)
+
+
+def test_script_knows_the_address_of_the_app_it_was_copied_from():
+    from padel import browser
+    for make in (browser.script, browser.bookmarklet):
+        assert 'const APP = "https://padel.example";' in make("https://padel.example")
+        assert "const APP = '';" in make()          # no address: only the download is offered
+
+
+def test_both_halves_of_sending_speak_the_same_language():
+    """save_history.js (on MijnKNLTB) sends, receive_history.js (on the Import page) takes."""
+    from padel import browser
+    send, take = browser.script("https://padel.example"), browser.receiver(12)
+    node_check(take)
+    assert "getElement(12)" in take
+    assert "'/import?from=knltb'" in send           # what makes the Import page run the other half
+    assert "data.padelApp !== 'ready'" in send and "{ padelApp: 'ready' }" in take
+    assert "{ padelApp: 'matches', name: file.name, html: file.html }" in send
+    assert "data.padelApp !== 'matches'" in take and "e.data.html" in take and "e.data.name" in take
+    # each side only talks to the other: the matches go to the app's own address, and only MijnKNLTB is heard
+    assert "e.origin !== APP" in send and "}, APP);" in send
+    assert f"const SITE = 'https://{parser.HISTORY_HOST}';" in take
+    assert "e.origin !== SITE" in take and "}, SITE);" in take
+    assert "'*'" not in send + take

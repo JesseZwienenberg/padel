@@ -1,6 +1,9 @@
 """Import: upload saved MijnKNLTB pages, preview, validate, confirm."""
 from __future__ import annotations
 
+import contextlib
+import re
+
 import pandas as pd
 from nicegui import run, ui
 
@@ -9,30 +12,42 @@ from padel import ui as kit
 from padel.core import theme
 
 KIND = {"ok": "ok", "info": "info", "warning": "warning", "error": "error"}
-INTRO = ("On MijnKNLTB open a player's **Wedstrijdgeschiedenis** (match history), choose **Padel** and the "
-         "season, wait for the matches, then save with Ctrl+S → 'Webpage, Complete'. The list shows 10 matches "
-         "a page: save every page (the numbers below the list) and upload them together; they are put "
-         "together into one season. Quicker: the bookmark below saves every season and page in one file. "
+INTRO = ("Bring in a player's **Wedstrijdgeschiedenis** (match history) from MijnKNLTB. Easiest, on a phone or a "
+         "PC: the bookmark below collects every season and page and sends them here. Or save the pages yourself "
+         "on a PC: choose **Padel** and the season, wait for the matches, save with Ctrl+S → 'Webpage, "
+         "Complete', do the same for every page (the list shows 10 matches a page) and upload them together. "
          "Pages saved from the old Rating tab still work.")
 OWN_HISTORY_URL = "https://profiel.knltb.nl/wedstrijdgeschiedenis?sport=Padel"
-SAVE_ALL_HELP = """A bookmark that saves a whole match history in one file: every season, every page.
+SAVE_ALL_HELP = """**Once: make the bookmark.** Tap **Copy bookmark** below, then:
 
-1. Click **Copy bookmark**. In Chrome, right-click the bookmarks bar (Ctrl+Shift+B shows it) → *Add page…*,
-   name it *Save for padel app* and paste into the URL field.
-2. Open a match history on MijnKNLTB, Padel tab: your own, or another player's (the links in the table below).
-3. Click the bookmark. It goes through every season and page the way you would, a few seconds per page,
-   shows how far it is in the corner, and then downloads one file.
-4. Upload that file here: each season becomes its own line.
+- *Phone (Chrome on Android):* on any page tap ⋮ → ☆, then ⋮ → ☆ again to edit it. Name it **psave**, replace
+  the URL by what you copied and go back.
+- *PC (Chrome):* right-click the bookmarks bar (Ctrl+Shift+B shows it) → *Add page…*, name it **psave** and paste
+  into the URL field. If Chrome syncs your bookmarks, your phone has it too.
 
-It only reads what the page shows and sends nothing anywhere; the app itself never contacts MijnKNLTB.
-**Copy script** gives the same thing for the browser console (F12 → Console)."""
+**For every player:**
+
+1. Open a match history on MijnKNLTB, Padel tab: your own, or another player's (the links in the table below).
+2. Start the bookmark. *Phone:* tap the address bar, type **psave** and tap the suggestion with the star (from
+   the bookmarks menu it does nothing). *PC:* click it.
+3. It goes through every season and page the way you would, a few seconds per page, and shows how far it is in
+   the corner. Keep that page open on your screen.
+4. Tap **Send to padel app**. This page opens with the matches: check them and tap **Import**.
+
+It only reads what the page shows, and sends it to this app only, when you tap the button. The app itself never
+contacts MijnKNLTB. If sending does not work, **Download file** gives you one file to upload here.
+**Copy script** is the same thing for the browser console (F12 → Console)."""
+WAITING = ("Waiting for the matches from the MijnKNLTB tab… If nothing shows up here, go back to that tab and tap "
+           "Send to padel app again, or download the file there and upload it below.")
 
 
 def render() -> None:
     files: list[dict] = []      # {"name", "page", "season", "owner"}: parsed uploads waiting for confirmation
     messages: list[str] = []
+    from_site = kit.query("from") == "knltb"    # opened by the bookmark's "Send to padel app"
 
     with theme.page_shell("Import", active="import"):
+        top = ui.column().classes("w-full gap-4") if from_site else contextlib.nullcontext()
         ui.markdown(INTRO).classes("ph-muted text-sm")
 
         async def uploaded(e) -> None:
@@ -67,6 +82,9 @@ def render() -> None:
             files.clear()
             kit.refresh()
             uploader.reset()
+            if from_site:       # a reload from here on no longer asks the MijnKNLTB tab for the same matches
+                ui.navigate.history.replace("/import")
+                ui.run_javascript("window.scrollTo(0, 0)")      # the result is at the top, above what you tapped
             previews.refresh()
             overview.refresh()
 
@@ -75,6 +93,8 @@ def render() -> None:
             c = kit.ctx()
             for msg in messages:
                 theme.note(msg, "ok")
+            if from_site and not files and not messages:
+                theme.note(WAITING)
             known_seasons = sorted(set(c.raw["season"]) if len(c.raw) else set(),
                                    key=lambda s: parser.season_start_year(s) or 0, reverse=True)
             ready = []
@@ -92,27 +112,35 @@ def render() -> None:
         def overview() -> None:
             _overview(kit.ctx())
 
-        previews()
+        with top:               # matches sent by the bookmark go first: on a phone that is all you came for
+            previews()
         ui.separator().style("opacity:.15")
         overview()
+        if from_site:
+            ui.run_javascript(browser.receiver(uploader.id))
 
 
-def _copy(text: str, message: str) -> None:
-    ui.clipboard.write(text)
+async def _copy(make, message: str) -> None:
+    """Copy the browser script, made for the address this app is open at (behind Google's sign-in only the
+    browser knows it): that is where "Send to padel app" goes."""
+    address = await ui.run_javascript("window.location.origin", timeout=10)
+    if re.match(r"https?://(localhost|127\.|\[::1\])", address):
+        message += " It sends to the app on this PC: for your phone, copy it from the online app."
+    ui.clipboard.write(make(address))
     ui.notify(message, type="positive", multi_line=True)
 
 
 def _save_all_help() -> None:
-    """The browser script that saves every season and page of a match history, to copy."""
-    with ui.expansion("Save every season and page in one go", icon="bookmark").classes(
+    """The browser script that collects every season and page of a match history, to copy."""
+    with ui.expansion("Every season and page in one go, on phone or PC", icon="bookmark").classes(
             "w-full ph-card").mark("save-all"):
         ui.markdown(SAVE_ALL_HELP).classes("text-sm")
         with ui.row().classes("items-center gap-3"):
             ui.button("Copy bookmark", icon="content_copy", on_click=lambda: _copy(
-                browser.bookmarklet(), "Bookmark copied: paste it as the URL of a new bookmark.")).props(
+                browser.bookmarklet, "Bookmark copied: paste it as the URL of a new bookmark.")).props(
                 "unelevated rounded").mark("copy-bookmarklet")
             ui.button("Copy script", icon="code", on_click=lambda: _copy(
-                browser.script(), "Script copied: paste it in the console (F12) on the match history page.")).props(
+                browser.script, "Script copied: paste it in the console (F12) on the match history page.")).props(
                 "flat rounded").mark("copy-script")
             ui.link("Your match history ↗", OWN_HISTORY_URL, new_tab=True).classes("ph-link text-sm")
 

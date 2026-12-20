@@ -53,6 +53,10 @@ The app is online (Cloud Run + Neon, behind Google sign-in); see README. `REVIEW
   yet: a retirement (the team that gave up is taken to be the losing one), league team names (not on
   the page). A file from the browser script has not yet gone through the app end to end on real data
   (the tests build one from the saved pages); check the first one.
+- **The bookmark on a phone and "Send to padel app"** were built against a replica of the page at phone size
+  in Chrome, not yet tried on a real Android phone, on the live site or through Google's sign-in (a page
+  that moves to another site and back works in the replica). If the app's Import page keeps waiting, the
+  site cuts the link between the two tabs: use "Download file".
 - **The browser script depends on the page's markup** (card and button selectors, see CLAUDE.md). If
   the site changes, it stops with a message in the corner of the page; fix the selectors in
   `padel/browser/save_history.js`.
