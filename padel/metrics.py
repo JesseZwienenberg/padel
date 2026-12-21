@@ -1242,7 +1242,8 @@ def leaderboard(raw: pd.DataFrame, players: pd.DataFrame, c: rating.GenderC = 0.
                 orders: dict[int, dict[int, int]] | None = None,
                 annotations: pd.DataFrame | None = None, min_matches: int = 1,
                 seasons: pd.DataFrame | None = None, win_k: float = rating.WIN_CHANCE_K,
-                wins_above: str = WINS_ABOVE_DEFAULT, only: set[int] | None = None) -> pd.DataFrame:
+                wins_above: str = WINS_ABOVE_DEFAULT, only: set[int] | None = None,
+                finish: bool = True) -> pd.DataFrame:
     """One row per player who played at least `min_matches` matches in `raw`, every stat in
     `LEADERBOARD_COLUMNS`. A player's rating formula runs over all of their matches, which is what takes
     the time, so a caller that hides small players anyway passes the cutoff and they are never computed.
@@ -1259,6 +1260,9 @@ def leaderboard(raw: pd.DataFrame, players: pd.DataFrame, c: rating.GenderC = 0.
     matches the page headers count that is in the database (walkovers included on both sides); it is
     empty for a partial history, where the total is not known. `rating_date` is the day `rating_now`
     is from.
+
+    A row depends on that player alone, so rows can be computed in parts and put together: `finish=False`
+    leaves out the last step (`finish_leaderboard`: namesakes, order), to be done on the whole.
     """
     cols = ["player_id", *LEADERBOARD_COLUMNS]
     if raw.empty:
@@ -1296,7 +1300,13 @@ def leaderboard(raw: pd.DataFrame, players: pd.DataFrame, c: rating.GenderC = 0.
             **player_summary(t),
         })
     out = pd.DataFrame(rows, columns=cols)
-    # two players with the same name: add the member number, as the player pickers do
+    return finish_leaderboard(out) if finish else out
+
+
+def finish_leaderboard(out: pd.DataFrame) -> pd.DataFrame:
+    """Leaderboard rows (computed in one go or in parts) as the page shows them: two players with the same
+    name get their member number, as the player pickers do; strongest rating first."""
+    out = out.copy()
     dup = out["player"].duplicated(keep=False) & out["member_no"].notna()
     out.loc[dup, "player"] = out.loc[dup, "player"] + " (" + out.loc[dup, "member_no"].astype(str) + ")"
     return out.sort_values(["rating_now", "matches"], ascending=[True, False], na_position="last").reset_index(drop=True)

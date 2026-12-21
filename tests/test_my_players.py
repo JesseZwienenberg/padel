@@ -80,3 +80,31 @@ def test_update_job_leaves_out_players_who_are_not_mine(page, history_page, db_u
     assert only_mine["skipped"]["not_mine"] == 1
     assert "Olaf Goudvink" in [p["name"] for p in everyone["players"]]
     assert "Olaf Goudvink" not in [p["name"] for p in only_mine["players"]]
+
+
+def test_leaderboard_computes_only_who_is_asked_for_and_keeps_it(page, history_page, db_url, monkeypatch):
+    me = mixed(db_url, page, history_page)
+    monkeypatch.setattr(db, "database_url", lambda: db_url)
+    kit.refresh()
+    c = kit.ctx()
+    everyone = set(int(p) for p in c.match_counts().index)
+    assert c.leaderboard_to_build(1, c.mine) == len(set(c.mine) & everyone) < len(everyone)
+    mine_rows = c.leaderboard(1, c.mine)
+    assert set(mine_rows["player_id"]) <= set(c.mine) and me in set(mine_rows["player_id"])
+    assert c.leaderboard_to_build(1, c.mine) == 0                       # kept
+    assert c.leaderboard_to_build(1) == len(everyone - set(c.mine))     # only the rest is left
+    whole = c.leaderboard(1)
+    assert c.leaderboard_to_build(1) == 0
+    # put together from parts, the same as computed in one go
+    one_go = metrics.leaderboard(c.raw, c.players, c=c.c, formula_from=c.formula_from, orders=c.orders,
+                                 annotations=c.annotations, seasons=c.seasons, win_k=c.win_k,
+                                 wins_above=c.wins_above)
+    pd.testing.assert_frame_equal(whole.reset_index(drop=True), one_go.reset_index(drop=True), check_dtype=False)
+    # a star changes my players only: the rows are kept
+    stranger = next(p for p in everyone if p not in c.mine)
+    kit.set_my_player(stranger, True)
+    c = kit.ctx()
+    assert stranger in c.mine and kit.star_state(stranger) == "on" and c.leaderboard_to_build(1) == 0
+    kit.set_my_player(stranger, False)
+    assert kit.star_state(stranger) == "off" and kit.star_state(me) is None
+    kit.refresh()

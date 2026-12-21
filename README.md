@@ -202,7 +202,8 @@ only an unreadable page blocks an import.
 The round icons at the top right (a menu button on a phone) lead to:
 
 - **My players**: everyone who played a match with you, as partner or opponent, and anyone you add with
-  the star next to their name on their Dashboard (tap it again to remove them). Everyone else is shown in
+  the star next to their name on their Dashboard or in the Leaderboard (tap it again to remove them; in the
+  Leaderboard the row changes where it is, so you can go down the list). Everyone else is shown in
   grey all through the app, also in the player pickers and the search, which list your players first. The
   Leaderboard shows only your players unless you switch "Only my players" off, and "Update my players"
   (More players in the bookmark) only checks your players.

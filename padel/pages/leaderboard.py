@@ -21,10 +21,12 @@ def render() -> None:
 
 
 def _why_hidden(c: kit.Ctx, board, pid: int, min_matches: int, min_rating: float | None,
-                mine_only: bool = False) -> str:
-    """Which cutoff keeps the selected player out of the list."""
+                mine_only: bool = False, group: set | None = None) -> str:
+    """Which cutoff keeps the selected player out of the list (`board` holds only who can be shown)."""
     if mine_only and c.me_id is not None and pid not in c.mine:
         return "they are not one of your players (switch off 'Only my players', or add them with the star on their Dashboard)"
+    if group is not None and pid not in group:
+        return "they are not in the chosen group"
     row = board[board["player_id"] == pid]
     if row.empty:
         n = int(c.match_counts().get(pid, 0))
@@ -73,12 +75,25 @@ def _leaderboard(c: kit.Ctx) -> None:
         remember()
         result.refresh()
 
+    def star(player: int) -> None:
+        """A tap on a star in the list: add the player to my players, or take one I added off again. The
+        row changes where it is (no new list, no scrolling back to the top)."""
+        kit.set_my_player(player, kit.star_state(player) == "off")
+        if table["t"] is not None:
+            kit.set_star_rows(table["t"], player)
+
+    table = {"t": None}
+
     @ui.refreshable
     def result() -> None:
+        c = kit.ctx()           # fresh: "my players" changes on this page (the stars)
         pid, _ = kit.perspective(c)
         min_rating = f["min_rating"] if f["rating_on"] else None
-        # only the players who can pass the cutoff are computed; lowering it builds the rest
-        to_build = c.leaderboard_to_build(f["min_matches"])
+        group = set(groups[f["group"]]["members"]) if f["group"] in groups else None
+        mine_only = f["mine_only"] and c.me_id is not None
+        only = (set(c.mine) if group is None else group & set(c.mine)) if mine_only else group
+        # only the players that can be shown are computed (cutoff, my players, group), each once
+        to_build = c.leaderboard_to_build(f["min_matches"], only)
         if to_build > SLOW_BUILD_PLAYERS:
             # hundreds of players take seconds: say so, build in a worker thread (the app keeps
             # answering) and draw the table when it is there. Not awaited here: the page itself must
@@ -88,17 +103,13 @@ def _leaderboard(c: kit.Ctx) -> None:
                 ui.label(f"Working out the numbers of {to_build} players. This takes a few seconds, once."
                          ).classes("ph-muted text-sm").mark("leaderboard-building")
 
-            async def build(n: int = f["min_matches"]) -> None:
-                await run.io_bound(c.leaderboard, n)
+            async def build(n: int = f["min_matches"], who: set | None = only) -> None:
+                await run.io_bound(c.leaderboard, n, who)
                 result.refresh()
 
             ui.timer(0.05, build, once=True)
             return
-        board = c.leaderboard(f["min_matches"])
-        only = set(groups[f["group"]]["members"]) if f["group"] in groups else None
-        mine_only = f["mine_only"] and c.me_id is not None
-        if mine_only:       # my players: everyone I played with, and the ones I added
-            only = set(c.mine) if only is None else only & set(c.mine)
+        board = c.leaderboard(f["min_matches"], only)
         df = metrics.filter_leaderboard(board, f["min_matches"], min_rating, f["full_only"], only,
                                         f["gender"], f["since"])
         n = f["min_matches"]
@@ -128,16 +139,17 @@ def _leaderboard(c: kit.Ctx) -> None:
             ui.label(" · ".join(parts) + ".").classes("ph-muted text-sm").mark("leaderboard-coverage")
         if pid not in set(df["player_id"]):
             ui.label(f"{labels.get(pid, 'The selected player')} is not in this list: "
-                     f"{_why_hidden(c, board, pid, f['min_matches'], min_rating, mine_only)}.").classes(
+                     f"{_why_hidden(c, board, pid, f['min_matches'], min_rating, mine_only, group)}.").classes(
                 "ph-muted text-sm").mark("leaderboard-hidden")
         if df.empty:
             theme.note("No players for these cutoffs.")
             return
-        df = df.assign(_note=df["history"].where(df["history"] == "partial", None), _dim=stale)
-        kit.ranked_table(df, ["player", *f["cols"]], sort=f["sort"], ascending=f["ascending"],
-                         on_sort=sort_on, selected_id=pid, height=600,
-                         extra={"_note": "_note", "_dim": "_dim", "_id": "player_id"},
-                         dim_columns=("rating_now",))
+        df = df.assign(_note=df["history"].where(df["history"] == "partial", None), _dim=stale,
+                       _star=[kit.star_state(p) for p in df["player_id"]])
+        table["t"] = kit.ranked_table(df, ["player", *f["cols"]], sort=f["sort"], ascending=f["ascending"],
+                                      on_sort=sort_on, selected_id=pid, height=600,
+                                      extra={"_note": "_note", "_dim": "_dim", "_id": "player_id", "_star": "_star"},
+                                      dim_columns=("rating_now",), on_star=star)
 
     def set_min_matches(e) -> None:
         if e.value is None:                 # the field was emptied: keep the cutoff until a number is typed

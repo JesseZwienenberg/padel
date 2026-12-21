@@ -50,26 +50,35 @@ class Ctx:
                                     orders=self.orders.get(player_id), annotations=self.annotations,
                                     drop_excluded=drop_excluded, win_k=self.win_k, wins_above=self.wins_above)
 
-    def leaderboard(self, min_matches: int = 1) -> pd.DataFrame:
-        """One row per player with every leaderboard stat, for the players with at least `min_matches`
-        matches (more can be in it). It runs the rating formula over every such player's matches, so
-        it is built once per database and kept until `refresh()`; asking for a lower `min_matches` than
-        the kept one builds it again."""
-        url = db.database_url()
-        kept = _leaderboards.get(url)
-        if kept is None or kept[0] > min_matches:
-            kept = _leaderboards[url] = (min_matches, metrics.leaderboard(
-                self.raw, self.players, c=self.c, formula_from=self.formula_from,
-                orders=self.orders, annotations=self.annotations, min_matches=min_matches,
-                seasons=self.seasons, win_k=self.win_k, wins_above=self.wins_above))
-        return kept[1]
+    def _board_wanted(self, min_matches: int, only) -> set[int]:
+        counts = self.match_counts()
+        wanted = {int(p) for p in counts[counts >= min_matches].index}
+        return wanted if only is None else wanted & {int(p) for p in only}
 
-    def leaderboard_to_build(self, min_matches: int = 1) -> int:
-        """How many players `leaderboard(min_matches)` still has to compute: 0 when the kept one covers it."""
-        kept = _leaderboards.get(db.database_url())
-        if kept is not None and kept[0] <= min_matches:
-            return 0
-        return int((self.match_counts() >= min_matches).sum())
+    def leaderboard(self, min_matches: int = 1, only=None) -> pd.DataFrame:
+        """One row per player with every leaderboard stat, for the players with at least `min_matches`
+        matches (and in `only`, when given). The rating formula runs over each player's matches, which is
+        what takes the time, so every player's row is computed once and kept until `refresh()`: only the
+        players asked for are computed, and asking again (another cutoff, the switch "Only my players",
+        coming back to the page) only computes the ones not kept yet."""
+        kept = _leaderboards.setdefault(db.database_url(), {"rows": [], "done": set()})
+        wanted = self._board_wanted(min_matches, only)
+        todo = wanted - kept["done"]
+        if todo:
+            kept["rows"].append(metrics.leaderboard(
+                self.raw, self.players, c=self.c, formula_from=self.formula_from, orders=self.orders,
+                annotations=self.annotations, seasons=self.seasons, win_k=self.win_k,
+                wins_above=self.wins_above, only=todo, finish=False))
+            kept["done"] |= todo
+            if len(kept["rows"]) > 1:       # (parts with a column that is empty everywhere come out as objects)
+                kept["rows"] = [pd.concat(kept["rows"], ignore_index=True).infer_objects()]
+        rows = kept["rows"][0] if kept["rows"] else pd.DataFrame(columns=["player_id", *metrics.LEADERBOARD_COLUMNS])
+        return metrics.finish_leaderboard(rows[rows["player_id"].isin(wanted)])
+
+    def leaderboard_to_build(self, min_matches: int = 1, only=None) -> int:
+        """How many players `leaderboard(min_matches, only)` still has to compute: 0 when all are kept."""
+        kept = _leaderboards.get(db.database_url(), {"done": set()})
+        return len(self._board_wanted(min_matches, only) - kept["done"])
 
     def player_rows(self, player_ids) -> pd.DataFrame:
         """The leaderboard rows of just these players (any number of matches), computed for them alone:
@@ -100,7 +109,7 @@ class Ctx:
 
 
 _cache: dict[str, dict] = {}
-_leaderboards: dict[str, tuple[int, pd.DataFrame]] = {}      # url -> (min_matches it was built for, rows)
+_leaderboards: dict[str, dict] = {}      # url -> {"rows": [leaderboard rows], "done": player ids computed}
 
 
 def _roster_members(data: dict) -> None:
@@ -142,6 +151,37 @@ def refresh() -> None:
     """Call after every write, so the next page render reads fresh data."""
     _cache.clear()
     _leaderboards.clear()
+
+
+def star_state(player_id) -> str | None:
+    """The star a player gets in a list: "on" for one I added (tap to take off), "off" for anyone outside my
+    players (tap to add), None for me and the players I played with (they are in it anyway)."""
+    c = ctx()
+    if c.me_id is None or player_id is None or int(player_id) == c.me_id:
+        return None
+    pid = int(player_id)
+    return "on" if pid in c.added else None if pid in c.mine else "off"
+
+
+def set_star_rows(t: ui.table, player_id: int) -> None:
+    """After a tap on a star: that player's row(s) of a ranked table get their new star and name colour."""
+    for row in t.rows:
+        if row.get("_id") == player_id:
+            row["_star"], row["_who"] = star_state(player_id), who(player_id)
+    t.update()
+
+
+def set_my_player(player_id: int, added: bool) -> None:
+    """Add a player to my players, or take one I added off: only "my players" changes, so the rest of the
+    data (and the leaderboard rows, which take long to work out) is kept instead of `refresh()`."""
+    with db.session_scope() as s:
+        db.set_player_added(s, player_id, added)
+        added_now = frozenset(db.get_added_players(s))
+    data = _cache.get(db.database_url())
+    if data is None:
+        return
+    data["added"] = added_now
+    data["mine"] = frozenset(metrics.my_players(data["raw"], data["me_id"], added_now))
 
 
 def no_data(c: Ctx) -> bool:
@@ -776,12 +816,15 @@ def ranked_rows(df: pd.DataFrame, cols: list[str], fmts: dict[str, str | None], 
 def ranked_table(df: pd.DataFrame, columns: list[str], *, sort: str, ascending: bool,
                  on_sort: Callable[[str], None], selected_id: int | None = None, id_column: str = "player_id",
                  pin_after: int = RANK_PIN_AFTER, height: int | None = None,
-                 extra: dict[str, str] | None = None, dim_columns: tuple[str, ...] = ()) -> ui.table:
+                 extra: dict[str, str] | None = None, dim_columns: tuple[str, ...] = (),
+                 on_star: Callable[[int], None] | None = None) -> ui.table:
     """A table sorted on `sort` with each row's rank in small muted type before the first column's text.
 
     Tapping a header calls `on_sort(column)` and the caller draws the table again. The row whose
     `id_column` equals `selected_id` is highlighted; when it is more than `pin_after` rows down, it is
     also shown (with its real rank) right under the header, so it never needs scrolling to.
+    With `on_star`, a row whose `_star` is "on" or "off" (see `star_state`) shows a star after the name;
+    tapping it calls `on_star(id)`, which changes the row in place (`set_star_rows`) without drawing it again.
     """
     spec, fmts, cols = _table_spec(df, columns, None, None)
     if sort not in cols:
@@ -809,8 +852,14 @@ def ranked_table(df: pd.DataFrame, columns: list[str], *, sort: str, ascending: 
             :class="['ph-link', props.row._who]" :href="'/?player=' + props.row._id">{{ props.value }}</a><template v-else>{{ props.value }}</template>
           <span v-if="props.row._note" class="ph-rownote">{{ props.row._note }}</span>
           <q-icon v-if="props.row._pin" name="push_pin" size="14px" class="q-ml-xs ph-pin-icon"/>
+          <q-btn v-if="props.row._star === 'on' || props.row._star === 'off'" flat round dense size="sm"
+            :icon="props.row._star === 'on' ? 'star' : 'star_outline'"
+            :class="props.row._star === 'on' ? 'ph-star ph-star-on' : 'ph-star'"
+            @click.stop="$parent.$emit('star', props.row._id)"/>
         </q-td>""")
     t.on("sort", lambda e: on_sort(e.args))
+    if on_star is not None:
+        t.on("star", lambda e: on_star(int(e.args)))
     if height and len(rows) > 8:
         t.style(f"max-height:{height}px")
     return t

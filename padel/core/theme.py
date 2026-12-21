@@ -136,6 +136,8 @@ html, body {{ background:{BG}; color:var(--ph-ink);
   border-bottom:1px solid rgba(200,240,74,.35) !important; }}
 .ph-ranked tr.ph-pin td:first-child {{ z-index:3; left:0; }}
 .ph-pin-icon {{ color:{ACCENT}; vertical-align:-2px; }}
+.ph-star {{ color:{MUTED}; margin:-6px 0 -6px 2px; }}
+.ph-star.ph-star-on {{ color:{ACCENT}; }}
 /* a small note after the name (e.g. "partial"), and a greyed cell (e.g. an old rating) */
 .ph-rownote {{ margin-left:8px; padding:1px 6px; border-radius:8px; font-size:10.5px; letter-spacing:.03em;
   color:var(--ph-muted); border:1px solid var(--ph-line); white-space:nowrap; text-indent:0;
