@@ -553,7 +553,8 @@ HISTORY_HOST = "profiel.knltb.nl"
 _HISTORY_RE = re.compile(r"profiel\.knltb\.nl/profiel/[^\"'\s/]+/wedstrijdgeschiedenis"
                          r"|<h1[^>]*>\s*Wedstrijdgeschiedenis\s*</h1>", re.I)
 _OWNER_URL_RE = re.compile(r"profiel\.knltb\.nl/profiel/([A-Za-z0-9]{15,18})/wedstrijdgeschiedenis")
-_PROFILE_RE = re.compile(r"profiel\.knltb\.nl/profiel/([A-Za-z0-9]{15,18})(?![A-Za-z0-9])")
+# a player's link: absolute in a page saved with Ctrl+S, relative ("/profiel/<id>") in a file from the browser script
+_PROFILE_RE = re.compile(r"^(?:https?://profiel\.knltb\.nl)?/profiel/([A-Za-z0-9]{15,18})(?![A-Za-z0-9])")
 _RATING_TEXT_RE = re.compile(r"\(\s*\d+(?:,\d+)?\s*\)")
 _SIGNED_RE = re.compile(r"([+\-−])?\s*(\d+(?:,\d+)?)")
 
@@ -591,8 +592,10 @@ def _history_player(li: Tag) -> tuple[ParsedPlayer, float | None]:
     rating before the match in brackets, and the change of the rating number for the viewer only."""
     name_tag = li.find(["a", "span"])
     href = name_tag.get("href") if name_tag is not None and name_tag.name == "a" else None
+    if href and href.startswith("/"):
+        href = "https://" + HISTORY_HOST + href
     p = ParsedPlayer(name=_clean(name_tag.get_text()) if name_tag is not None else _clean(li.get_text()), href=href)
-    m = _PROFILE_RE.search(href or "")
+    m = _PROFILE_RE.search((href or "").replace("https://" + HISTORY_HOST, "", 1))
     p.profile_id = m.group(1) if m else None
     change = None
     for span in li.find_all("span"):

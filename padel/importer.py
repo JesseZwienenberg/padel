@@ -390,10 +390,15 @@ def resolve_players(session: Session, page: ParsedPage, extra: list[ParsedPlayer
     for r in rows:
         by_name.setdefault(_norm_name(r.name), []).append(r)
 
-    # one person can appear in several matches: resolve each person once, with any rating they have
+    # one person can appear in several matches: resolve each person once, with any rating they have. The
+    # page's owner is one person in every match (and in `extra`), also where only some of those carry a
+    # member number (count_new resolves the page first) or a profile id: your own page links you nowhere.
+    owner = _norm_name(page.owner_name) if page.owner_name else None
     people: dict[str, list[ParsedPlayer]] = {}
     for p in entries:
-        people.setdefault(p.profile_id or p.member_no or "name:" + _norm_name(p.name), []).append(p)
+        who = "owner" if owner and _norm_name(p.name) == owner else (
+            p.profile_id or p.member_no or "name:" + _norm_name(p.name))
+        people.setdefault(who, []).append(p)
     claimed: dict[int, str] = {}        # stored player -> the person on this page matched to them
     found: dict[int, db.Player] = {}
     for who, ps in people.items():
@@ -408,7 +413,7 @@ def resolve_players(session: Session, page: ParsedPage, extra: list[ParsedPlayer
                 row = None
         if row is None:
             cands = [r for r in by_name.get(_norm_name(p.name), [])
-                     if (r.profile_id is None or r.profile_id == profile_id)
+                     if (r.profile_id is None or profile_id is None or r.profile_id == profile_id)
                      and not (member_no and r.member_no and r.member_no != member_no)
                      and claimed.get(r.id, who) == who]
             if len(cands) > 1:

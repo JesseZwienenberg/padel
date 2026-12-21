@@ -532,3 +532,44 @@ def test_the_loaded_script_takes_the_address_from_the_bookmark():
     s = browser.script()
     assert "const APP = '' || (window.padelAppOptions || {}).app || '';" in s
     assert "window.open(APP + '/import?from=knltb'" in s            # sends only to that address
+
+
+def relative_links(html: bytes) -> str:
+    """<main> as the browser script copies it: links to profiles are relative there ("/profiel/<id>")."""
+    return main_of(html).replace("https://profiel.knltb.nl/profiel/", "/profiel/")
+
+
+def test_bookmark_file_keeps_the_profile_ids(history_html, history_page):
+    """A file from the browser script has relative links; its players still carry their profile id."""
+    url = f"https://profiel.knltb.nl/profiel/{OLAF}/wedstrijdgeschiedenis?sport=Padel"
+    page = parser.parse_file(export_file(url, [("Seizoen 2026-2027", relative_links(history_html))]).encode())[0]
+    saved = {(p.name, p.profile_id) for m in history_page.matches for p in m.players}
+    sent = {(p.name, p.profile_id) for m in page.matches for p in m.players}
+    assert sent == saved and sum(1 for _, pid in sent if pid) >= 10
+    assert all(p.href.startswith("https://profiel.knltb.nl/") for m in page.matches for p in m.players if p.href)
+
+
+def test_saved_page_then_bookmark_file_stores_nobody_twice(history_html, history_page, db_url):
+    """The same match history saved by hand and later sent by the bookmark: same players, same matches."""
+    url = f"https://profiel.knltb.nl/profiel/{OLAF}/wedstrijdgeschiedenis?sport=Padel"
+    with db.session_scope(db_url) as s:
+        importer.import_page(s, copy.deepcopy(history_page), "saved.html")
+    page = parser.parse_file(export_file(url, [("Seizoen 2026-2027", relative_links(history_html))]).encode())[0]
+    with db.session_scope(db_url) as s:
+        assert importer.count_new(s, page) == (0, len(page.matches))
+        assert importer.import_page(s, page, "bookmark.html").n_new == 0
+        names = [r.name for r in s.execute(select(db.Player)).scalars()]
+        assert len(names) == len(set(names))
+
+
+def test_own_page_after_the_preview_is_imported_as_you(page, own_history_page, db_url):
+    """The Import page previews first (count_new gives your appearances your member number); the import
+    after it still takes you as the page's owner, not a new player of your name."""
+    with db.session_scope(db_url) as s:
+        me = importer.import_page(s, copy.deepcopy(page), "daan.html").owner_player_id
+    own = copy.deepcopy(own_history_page)
+    with db.session_scope(db_url) as s:
+        importer.count_new(s, own)
+        assert importer.import_page(s, own, "own.html").owner_player_id == me
+        assert s.execute(select(func.count()).select_from(db.Player).where(db.Player.name == own.owner_name)).scalar() == 1
+        assert s.query(db.PlayerMatchOrder).filter_by(player_id=me).count() >= len(own.matches)
