@@ -4,6 +4,7 @@ Every page must load, empty and with the sample imported, without an exception
 or an ERROR log; the dashboard shows the known numbers of the sample; and
 uploading the fixture on the Import page shows and stores the right match count.
 """
+import asyncio
 import copy
 import re
 
@@ -140,7 +141,7 @@ async def test_import_fixture_shows_and_stores_match_count(empty_db, user: User,
     await user.should_see("all checks ok")
 
     user.find(marker="import-button").click()
-    await user.should_see(f"{FIXTURE_NAME}: 62 new matches, 0 already present")
+    await user.should_see(f"{FIXTURE_NAME}: 62 new matches, 0 already present", retries=100)
     await user.should_see("62 matches and")
     with db.session_scope(empty_db) as s:
         assert s.query(db.Match).count() == 62
@@ -150,7 +151,42 @@ async def test_import_fixture_shows_and_stores_match_count(empty_db, user: User,
     await user.should_see("Preview of the 62 parsed matches", retries=100)
     await user.should_see("0 new, 62 already in the database")
     user.find(marker="import-button").click()
-    await user.should_see(f"{FIXTURE_NAME}: 0 new matches, 62 already present")
+    await user.should_see(f"{FIXTURE_NAME}: 0 new matches, 62 already present", retries=100)
+
+
+async def test_import_button_shows_it_is_busy(empty_db, user: User, html, monkeypatch):
+    """While the import runs the Import button shows a spinner and a second tap does nothing; a message
+    says when it is done."""
+    import threading
+    gate, calls, real = threading.Event(), [], importer.import_page
+
+    def held(*args, **kwargs):
+        calls.append(1)
+        gate.wait(10)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(importer, "import_page", held)
+    await user.open("/import")
+    upload = next(iter(user.find(kind=ui.upload).elements))
+    await upload.handle_uploads([ui.upload.SmallFileUpload(FIXTURE_NAME, "text/html", html)])
+    await user.should_see("all checks ok", retries=100)
+    button = next(iter(user.find(marker="import-button").elements))
+    assert "loading" not in button.props
+    await user.should_not_see(marker="import-status")
+    user.find(marker="import-button").click()
+    for _ in range(100):
+        if calls:
+            break
+        await asyncio.sleep(0.05)
+    assert calls and "loading" in button.props
+    await user.should_see("Importing 1 season… this takes a few seconds")
+    user.find(marker="import-button").click()       # a second tap while it is busy
+    gate.set()
+    await user.should_see(f"{FIXTURE_NAME}: 62 new matches", retries=100)
+    assert len(calls) == 1
+    assert "Import done: 62 new matches" in user.notify.messages
+    with db.session_scope(empty_db) as s:
+        assert s.query(db.Match).count() == 62
 
 
 async def test_import_match_history_page(filled_db, user: User, history_html):
@@ -164,7 +200,7 @@ async def test_import_match_history_page(filled_db, user: User, history_html):
     await user.should_see("all checks ok")
     await user.should_see("Rating changes · The page shows rating changes only for the logged-in player", retries=5)
     user.find(marker="import-button").click()
-    await user.should_see(f"{name}: 6 new matches, 0 already present")
+    await user.should_see(f"{name}: 6 new matches, 0 already present", retries=100)
     with db.session_scope(filled_db) as s:
         assert s.query(db.Match).count() == 62 + 6
         # Daan (logged in when the page was saved) is the stored Daan, found by name
@@ -228,7 +264,7 @@ async def test_matches_sent_by_the_bookmark(empty_db, user: User, history_html):
     await user.should_see("6 matches (1 walkovers) · 6 new", retries=100)
     await user.should_not_see("Waiting for the matches")
     user.find(marker="import-button").click()
-    await user.should_see("olaf.html: 6 new matches")
+    await user.should_see("olaf.html: 6 new matches", retries=100)
     await user.should_not_see("Waiting for the matches")
 
 

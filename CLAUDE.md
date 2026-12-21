@@ -144,6 +144,10 @@ loader in `db.py` → use it.
   within 3 seconds. Slow work (the leaderboard of hundreds of players) shows a note, starts from a
   `ui.timer(0.05, build, once=True)` that awaits `run.io_bound(...)`, and refreshes when done. (A page's
   `render()` may be async and `main.py` awaits it, but only await quick things there.)
+- **The Import button** runs the import (and the reload of the cached data) through `run.io_bound`:
+  done in the event loop it froze the page for seconds with no sign the tap had landed. While it runs
+  the button has Quasar's `loading` spinner, a status line says so, and a second tap does nothing
+  (`busy`, also kept when the previews redraw). A notification says when it is done.
 - **`theme.grid()` sets CSS variables, not `grid-template-columns`.** An inline grid template would beat
   the phone rule in the stylesheet (two tiles per row). Wide cards: `theme.grid(320)` keeps one per row
   on a phone. The same applies to nutrition if its `grid()` sets an inline template.

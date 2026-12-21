@@ -72,17 +72,46 @@ def render() -> None:
             'accept=".html,.htm" flat color=secondary').mark("uploader")
         _save_all_help()
 
-        def do_import(ready: list[tuple[dict, str]]) -> None:
-            messages.clear()
+        busy = {"on": False}    # an import is running: the button keeps its spinner, a second tap does nothing
+
+        def import_all(ready: list[tuple[dict, str]]) -> list:
+            results = []
             for f, season in ready:
                 with db.session_scope() as s:
-                    res = importer.import_page(s, f["page"], filename=f["name"], season=season,
-                                               update_scores=bool(f.get("update_scores")))
-                messages.append(f"{f['name']}: {res.n_new} new matches, {res.n_existing} already present, "
+                    results.append((f["name"], importer.import_page(
+                        s, f["page"], filename=f["name"], season=season,
+                        update_scores=bool(f.get("update_scores")))))
+            kit.refresh()
+            kit.ctx()       # reload the data here too, so the page stays responsive meanwhile
+            return results
+
+        async def do_import(button: ui.button, status: ui.label, ready: list[tuple[dict, str]]) -> None:
+            if busy["on"]:
+                return
+            busy["on"] = True
+            button.props(add="loading")
+            status.set_visibility(True)
+            try:
+                results, error = await run.io_bound(import_all, ready), None
+            except Exception as err:        # noqa: BLE001 - shown to the user, the files stay to try again
+                results, error = [], err
+            busy["on"] = False
+            button.props(remove="loading")
+            status.set_visibility(False)
+            if error is not None:
+                kit.refresh()               # a season before the failing one may have been stored
+                ui.notify(f"Import failed: {error}", type="negative", multi_line=True)
+                previews.refresh()
+                overview.refresh()
+                return
+            messages.clear()
+            for name, res in results:
+                messages.append(f"{name}: {res.n_new} new matches, {res.n_existing} already present, "
                                 f"{res.n_players_new} new players."
                                 + (f" {res.n_updated} corrected score(s) updated." if res.n_updated else ""))
+            new = sum(res.n_new for _, res in results)
+            ui.notify(f"Import done: {new} new match{'es' if new != 1 else ''}", type="positive")
             files.clear()
-            kit.refresh()
             uploader.reset()
             if from_site:       # a reload from here on no longer asks the KNLTB tab for the same matches
                 ui.navigate.history.replace("/import")
@@ -107,8 +136,14 @@ def render() -> None:
                     ready.append((f, season))
             if ready:
                 n = len(ready)
-                ui.button(f"Import {n} season{'s' if n != 1 else ''}", icon="download_done",
-                          on_click=lambda: do_import(ready)).props("unelevated rounded").mark("import-button")
+                seasons = f"{n} season{'s' if n != 1 else ''}"
+                with ui.row().classes("items-center gap-3"):   # while it runs: a spinner and a line saying so
+                    button = ui.button(f"Import {seasons}", icon="download_done").props(
+                        "unelevated rounded" + (" loading" if busy["on"] else "")).mark("import-button")
+                    status = ui.label(f"Importing {seasons}… this takes a few seconds").classes(
+                        "ph-muted text-sm").mark("import-status")
+                    status.set_visibility(busy["on"])
+                button.on_click(lambda: do_import(button, status, ready))
 
         @ui.refreshable
         def overview() -> None:
