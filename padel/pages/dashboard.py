@@ -30,6 +30,11 @@ def _body(c: kit.Ctx, pid: int, t) -> None:
     player = c.players[c.players["player_id"] == pid].iloc[0]
     with ui.row().classes("items-center gap-3 w-full").style("flex-wrap:wrap"):
         ui.label(player["name"]).classes("ph-display text-2xl").mark("player-name")
+        # all their matches on the KNLTB site (you open it; the app never contacts it). Unknown profile: no link
+        url = metrics.rating_page_url(player.get("profile_id"), c.me_id is not None and pid == c.me_id)
+        if url:
+            ui.link("All matches on profiel.knltb.nl ↗", url, new_tab=True).classes("ph-link text-sm").props(
+                'rel="noopener noreferrer"').mark("knltb-link")
         if c.me_id is not None and pid != c.me_id:
             # someone else's page: one tap to line them up against me, one to go back
             ui.button("Compare with me", icon="compare_arrows",

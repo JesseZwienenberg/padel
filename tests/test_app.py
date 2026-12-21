@@ -416,3 +416,18 @@ async def test_players_stored_twice_are_merged_on_the_import_page(filled_db, use
     await user.should_not_see("Players stored twice", retries=30)
     with db.session_scope(filled_db) as s:
         assert s.query(db.Player).filter(db.Player.name == name).count() == 1
+
+
+async def test_dashboard_links_to_the_match_history(filled_db, user: User):
+    """Yours goes to your own match history on profiel.knltb.nl; a player without a known profile gets none."""
+    await user.open("/")
+    link = user.find(marker="knltb-link").elements.pop()
+    assert link.props["href"] == metrics.OWN_HISTORY_URL
+    with db.session_scope(filled_db) as s:
+        me = db.get_me_id(s)
+        other = s.query(db.Player).filter(db.Player.id != me).first()
+        other.profile_id, other_id = "003FAKE0000000XYZ", other.id
+    kit.refresh()
+    await user.open(f"/?player={other_id}")
+    link = user.find(marker="knltb-link").elements.pop()
+    assert link.props["href"] == metrics.HISTORY_PAGE_URL.format(id="003FAKE0000000XYZ")
