@@ -131,7 +131,8 @@ the browser runs exactly that file or shows that it could not. **Copy script** g
 for the browser console on a PC. The app itself still never contacts the KNLTB site.
 
 **By hand, on a PC.** Choose **Padel** and the season, wait until the matches appear, save with Ctrl+S →
-"Webpage, Complete" and upload the `.html` on the **Import** page. The list shows 10 matches a page and only
+"Webpage, Complete" and upload the `.html` on the **Import** page. A page saved as one file (`.mht` or
+`.mhtml`: "Webpage, Single File", or "save page" in a phone's browser) works as well. The list shows 10 matches a page and only
 the page on screen is saved: click each page number below the list, save that page too, and upload the pages
 together. Pages of the same player and season are put together into one; the preview says when a page is
 missing. Pages saved from the old **Rating** tab (with the **Dubbel** list opened) and its bare

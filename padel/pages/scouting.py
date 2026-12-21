@@ -20,7 +20,7 @@ ROSTER_LABELS = {"team": "Team", "seed": "Seed", "player": "Player", "club": "Cl
 ROSTER_FORMATS = {"team": "int", "seed": "int", "rating_listed": "f4", "rating_now": "f4", "matches": "int",
                   "imported_at": "date", "last_match": "date", "page_url": None}
 TOURNAMENT_HELP = ("On MijnKNLTB open the tournament, go to **Onderdelen** and click your category: the page with "
-                   "the list **Inschrijvingen**. Save it with Ctrl+S and upload it here. The list is there before "
+                   "the list **Inschrijvingen**. Save it (Ctrl+S, or save the page from the browser menu on a phone) and upload it here. The list is there before "
                    "the schedule is; when more teams register, save the page again and upload it: the group is "
                    "updated.")
 
@@ -96,8 +96,9 @@ def _scouting() -> None:
         with ui.expansion("New group from a saved tournament page", icon="upload_file",
                           value=not groups).classes("w-full ph-card"):
             ui.markdown(TOURNAMENT_HELP).classes("ph-muted text-sm")
-            ui.upload(label="Saved category page (.html)", auto_upload=True, on_upload=tournament_page,
-                      max_file_size=20_000_000).props('accept=".html,.htm" flat color=secondary').mark(
+            ui.upload(label="Saved category page (.html, .mht)", auto_upload=True, on_upload=tournament_page,
+                      on_rejected=kit.upload_refused, max_file_size=20_000_000).props(
+                f'accept="{kit.SAVED_PAGES}" flat color=secondary').mark(
                 "tournament-upload")
         if not groups:
             theme.note("No groups yet. Upload a tournament page, or give a group a name and add its players.")

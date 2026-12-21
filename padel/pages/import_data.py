@@ -67,9 +67,9 @@ def render() -> None:
                 add_file(files, f"{e.file.name} · {page.season.label}" if several else e.file.name, page)
             previews.refresh()
 
-        uploader = ui.upload(label="Saved rating pages (.html)", multiple=True, auto_upload=True,
-                             on_upload=uploaded, max_file_size=50_000_000).props(
-            'accept=".html,.htm" flat color=secondary').mark("uploader")
+        uploader = ui.upload(label="Saved rating pages (.html, .mht)", multiple=True, auto_upload=True,
+                             on_upload=uploaded, on_rejected=kit.upload_refused, max_file_size=50_000_000).props(
+            f'accept="{kit.SAVED_PAGES}" flat color=secondary').mark("uploader")
         _save_all_help()
 
         busy = {"on": False}    # an import is running: the button keeps its spinner, a second tap does nothing
