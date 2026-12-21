@@ -702,21 +702,81 @@ def _lost_first_set(sets: str) -> bool:
     return a < b
 
 
-def stats(df: pd.DataFrame) -> list[dict]:
-    """The Stats page as [{section, stat, value, detail, help, tone}] from one player's table (any
-    seasons). Ratings are at the start of each match and team averages are without the gender bonus;
-    tone is 'win' / 'loss' to colour the value."""
+def _held_first_set(df: pd.DataFrame) -> pd.Series:
+    """Matches in which the first set was won and more was played (a one-set match has no lead to hold)."""
+    def won_first(sets: str) -> bool:
+        parts = str(sets).split()
+        try:
+            a, b = (int(x) for x in parts[0].split("-"))
+        except (ValueError, IndexError):
+            return False
+        return a > b and len(parts) > 1
+    return df["sets"].map(won_first).astype(bool)
+
+
+EVEN_GAP = 0.25                 # teams this close on average count as about even (a 40-60% win chance)
+UNEVEN_PAIR_GAP = 0.5           # two opponents rated this far apart (or more) are an uneven pair
+SPLIT_MIN_MATCHES = 5           # a win % of a group of matches (Stats) needs this many
+CONSISTENCY_MIN_MATCHES = 10    # the consistency needs this many rated matches
+
+
+def later_that_day(df: pd.DataFrame) -> pd.Series:
+    """True for every match that was not the first of its day (in the table's own order within the day)."""
+    return df.groupby(df["date"].dt.normalize()).cumcount() > 0
+
+
+def faced_before(df: pd.DataFrame, history: pd.DataFrame | None = None) -> pd.Series:
+    """True for every match against at least one player who was an opponent in an earlier match.
+
+    `history` is the player's table over all seasons, so that with one season picked an opponent from
+    the season before still counts as met. "Earlier" is by calendar: the table's order is the one the
+    ratings were processed in, where a league round played late comes too soon."""
+    history = df if history is None else history
+    seen: set = set()
+    before: dict = {}
+    for r in history.sort_values(["date", "match_no"])[["match_id", "opp1_id", "opp2_id"]].itertuples():
+        opponents = {r.opp1_id, r.opp2_id}
+        before[r.match_id] = bool(opponents & seen)
+        seen |= opponents
+    return df["match_id"].map(before).fillna(False).astype(bool)
+
+
+def consistency(df: pd.DataFrame) -> float | None:
+    """How much the level swings from match to match, in rating points (lower = steadier): the
+    performance rating of a match minus the own rating at its start, and how far that typically (the
+    median, so one 6-0 6-0 does not decide it) is from the player's usual. None below
+    `CONSISTENCY_MIN_MATCHES` rated matches."""
+    x = (df["match_perf_rating"] - df["own_rating"]).dropna()
+    return float((x - x.median()).abs().median()) if len(x) >= CONSISTENCY_MIN_MATCHES else None
+
+
+def stats(df: pd.DataFrame, history: pd.DataFrame | None = None) -> list[dict]:
+    """The Stats page as [{section, stat, value, detail, help, tone, detail_tone}] from one player's
+    table (any seasons). Ratings are at the start of each match and team averages are without the
+    gender bonus; tone / detail_tone is 'win' / 'loss' to colour the value / the detail. `history`: the
+    same player's table over all seasons, for "faced before"."""
     out: list[dict] = []
     if df.empty:
         return out
     section = ""
 
-    def add(stat, value, detail=None, help=None, tone=None):
+    def add(stat, value, detail=None, help=None, tone=None, detail_tone=None):
         out.append({"section": section, "stat": stat, "value": value, "detail": detail, "help": help,
-                    "tone": tone})
+                    "tone": tone, "detail_tone": detail_tone})
 
     def match_line(r) -> str:
         return f"{r['date']:%d-%m-%Y} · {r['result']} {r['sets']} vs {r['opponents']}"
+
+    def add_split(stat, mask, help=None):
+        """Win %, record and average performance of a group of matches."""
+        part = df[mask]
+        if len(part) < SPLIT_MIN_MATCHES:
+            add(stat, "–", f"{wl(part)} · needs {SPLIT_MIN_MATCHES} matches", help=help)
+            return
+        perf = part["performance"].mean()
+        add(stat, _pct(int(part["won"].sum()), len(part)),
+            wl(part) + (f" · perf. {change_text(perf)}" if pd.notna(perf) else ""),
+            help=help, detail_tone=change_tone(perf))
 
     n, wins = len(df), int(df["won"].sum())
     opp_team = (df["opp1_rating"] + df["opp2_rating"]) / 2
@@ -733,6 +793,12 @@ def stats(df: pd.DataFrame) -> list[dict]:
     pairs = {tuple(sorted(p)) for p in zip(df["opp1_id"], df["opp2_id"])}
     add("Different opponents", f"{pd.concat([df['opp1_id'], df['opp2_id']]).nunique()}",
         f"{len(pairs)} different pairs")
+    rd = df["rating_diff"].dropna()
+    if len(rd):
+        add("Typical rating gap", f"{rd.abs().median():.2f}", "median, whoever was stronger",
+            help="How far apart the two teams' averages were, no matter which team was the stronger one "
+                 "(gender bonus included). Half your matches were closer than this. 'Avg rating gap (D)' "
+                 "under Your team says in which direction.")
 
     section = "Partners"
     add("Avg partner rating", *_mean_median(df["partner_rating"]))
@@ -750,7 +816,6 @@ def stats(df: pd.DataFrame) -> list[dict]:
     section = "Your team"
     add("Avg team rating", *_mean_median(own_team),
         help="Your rating and your partner's, averaged (without a gender bonus).")
-    rd = df["rating_diff"].dropna()
     if len(rd):
         add("Avg rating gap (D)", f"{rd.mean():+.2f}", f"median {rd.median():+.2f}",
             help="Opponents' average minus your team's average, gender bonus included. "
@@ -805,7 +870,32 @@ def stats(df: pd.DataFrame) -> list[dict]:
     lost_first = int(df["sets"].map(_lost_first_set).sum())
     comebacks = int(df["lost_first_set_but_won"].sum())
     add("Comebacks", f"{comebacks}", f"won {comebacks} of {lost_first} after losing the first set")
+    held = df[_held_first_set(df)]
+    kept = int(held["won"].sum())
+    add("After winning the first set", _pct(kept, len(held)), f"won {kept} of {len(held)}",
+        help="How often you go on to win the match. The counterpart of Comebacks.")
     add("6-0 sets", f"{int(df['bagels_for'].sum())}-{int(df['bagels_against'].sum())}", "for - against")
+
+    section = "By rating gap"
+    gap = df["rating_diff"]
+    add_split("Clear favourite", gap > EVEN_GAP + 1e-9,
+              help=f"Your team was more than {EVEN_GAP:g} stronger on average.")
+    add_split("About even", gap.abs() <= EVEN_GAP + 1e-9, help=f"The teams were within {EVEN_GAP:g} of each other.")
+    add_split("Clear underdog", gap < -EVEN_GAP - 1e-9,
+              help=f"Your team was more than {EVEN_GAP:g} weaker on average.")
+
+    section = "By situation"
+    later, met = later_that_day(df), faced_before(df, history)
+    add_split("First match of the day", ~later, help="Days with one match count too.")
+    add_split("Later that day", later, help="Your second match of the day and every one after it.")
+    add_split("New opponents", ~met, help="You had not faced either of them before, in the imported matches.")
+    add_split("Familiar opponents", met, help="You had faced at least one of them before, in any season.")
+    apart = (df["opp1_rating"] - df["opp2_rating"]).abs()
+    add_split("Even pairs", apart < UNEVEN_PAIR_GAP - 1e-9,
+              help=f"Two opponents rated less than {UNEVEN_PAIR_GAP:g} apart.")
+    add_split("Uneven pairs", apart >= UNEVEN_PAIR_GAP - 1e-9,
+              help=f"One strong and one weaker opponent: rated {UNEVEN_PAIR_GAP:g} or more apart. The rating "
+                   "formula only looks at their average.")
 
     section = "Rating changes"
     g = df["gain"].dropna()
@@ -835,6 +925,12 @@ def stats(df: pd.DataFrame) -> list[dict]:
     add("Team performance rating", perf_text(prs.team if prs else None))
     add("Per-match team perf. rating", *_mean_median(df["team_perf_rating"]),
         help="Mean and median of the team performance rating of single matches.")
+    swing = consistency(df)
+    add("Consistency", "–" if swing is None else f"±{swing:.2f}",
+        f"needs {CONSISTENCY_MIN_MATCHES} rated matches" if swing is None else "around your usual level",
+        help="How much your level swings from match to match, in rating points; lower is steadier. In half "
+             "your matches the performance rating was closer to your usual level than this. A good or bad "
+             "day of your partner counts in it too.")
 
     section = "Activity"
     d0, d1 = df["date"].min(), df["date"].max()
@@ -1029,7 +1125,7 @@ LEADERBOARD_COLUMNS = [
     "wins_above_expected", "upsets", "bad_losses", "last10_win_pct", "current_streak", "longest_win_streak",
     "net_gain", "avg_gain", "total_performance", "avg_performance",
     "perf_rating", "form_rating", "perf_offset", "form_offset", "player_perf_rating", "team_perf_rating",
-    "sets_won", "sets_lost", "games_won", "games_lost", "games_won_pct", "avg_game_diff",
+    "consistency", "sets_won", "sets_lost", "games_won", "games_lost", "games_won_pct", "avg_game_diff",
     "three_set_matches", "three_set_win_pct", "tiebreaks_won", "tiebreaks_lost", "stb_won", "stb_lost",
     "comebacks", "bagels_for", "bagels_against",
     "avg_opp_avg", "avg_partner_rating", "avg_team_avg", "avg_expected", "avg_rating_diff",
@@ -1046,7 +1142,7 @@ FORM_MIN_MATCHES = 5        # ... and needs at least this many
 LEADERBOARD_LOWER_FIRST = {
     "player", "member_no", "level", "history", "rating_now", "rating_start", "rating_best", "rating_worst",
     "perf_rating", "form_rating", "perf_offset", "form_offset", "player_perf_rating", "team_perf_rating",
-    "net_gain", "avg_gain", "total_performance",
+    "consistency", "net_gain", "avg_gain", "total_performance",
     "avg_performance", "losses", "bad_losses", "sets_lost", "games_lost", "tiebreaks_lost", "stb_lost",
     "bagels_against", "first_played",
 }
@@ -1088,7 +1184,7 @@ def player_summary(t: pd.DataFrame) -> dict:
     ra = t["rating_after"].dropna()
     own = t["own_rating"].dropna()
     three = t[t["three_setter"]]
-    ppr = period_performance(t)
+    ppr, swing = period_performance(t), consistency(t)
     opponents = pd.concat([t["opp1_id"], t["opp2_id"]])
     return {
         "rating_start": float(own.iloc[0]) if len(own) else np.nan,
@@ -1106,6 +1202,7 @@ def player_summary(t: pd.DataFrame) -> dict:
         "total_performance": float(g["total_performance"]), "avg_performance": float(g["avg_performance"]),
         "perf_rating": ppr if ppr is not None else np.nan, **performance_offsets(t),
         "player_perf_rating": float(g["player_perf_rating"]), "team_perf_rating": float(g["team_perf_rating"]),
+        "consistency": swing if swing is not None else np.nan,
         "sets_won": int(t["sets_won"].sum()), "sets_lost": int(t["sets_lost"].sum()),
         "games_won": int(t["games_won"].sum()), "games_lost": int(t["games_lost"].sum()),
         "games_won_pct": float(g["games_won_pct"]), "avg_game_diff": float(g["avg_game_diff"]),
@@ -1222,7 +1319,7 @@ STAT_RANK_COLUMNS = {
     "Wins above expected": ("wins_above_expected", True), "Upsets": ("upsets", True),
     "Bad losses": ("bad_losses", False), "Games": ("games_won_pct", True), "Comebacks": ("comebacks", True),
     "Net change": ("net_gain", True), "Avg change per match": ("avg_gain", True),
-    "Performance rating": ("perf_rating", False), "Matches": ("matches", True),
+    "Performance rating": ("perf_rating", False), "Consistency": ("consistency", False), "Matches": ("matches", True),
     "Days played": ("days_played", True), "Different partners": ("partners_n", True),
     "Different opponents": ("opponents_n", True),
 }

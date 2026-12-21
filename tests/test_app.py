@@ -81,6 +81,10 @@ async def test_stats_page(filled_db, user: User):
     await user.should_not_see("Avg opponent team")
     await user.should_see("Wins above expected")
     await user.should_see("34-24")
+    await user.should_see("Typical rating gap")
+    await user.should_see("a win chance of about 40% to 60%")
+    for stat in ("Clear underdog", "Later that day", "Familiar opponents", "Uneven pairs", "Consistency"):
+        await user.should_see(stat)
 
 
 async def test_explorer_counts_and_filters(filled_db, user: User):

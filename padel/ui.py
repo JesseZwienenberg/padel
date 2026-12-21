@@ -415,6 +415,9 @@ COLUMNS: dict[str, tuple[str, str | None, str | None]] = {
     "three_set_matches": ("3-setters", "int", None), "three_set_win_pct": ("3-set win %", "pct0", None),
     "stb_won": ("STB won", "int", "Super tiebreaks won."), "stb_lost": ("STB lost", "int", "Super tiebreaks lost."),
     "comebacks": ("Comebacks", "int", "Matches won after losing the first set."),
+    "consistency": ("Consistency", "f2", "How much the level swings from match to match, in rating points: half "
+                                         "the matches were closer to the player's usual level than this. Lower "
+                                         "is steadier. Needs 10 rated matches."),
     "first_played": ("First played", "date", None),
     "days_played": ("Days played", "int", None), "partners_n": ("Partners", "int", "Different partners."),
     "opponents_n": ("Opponents", "int", "Different opponents faced."),
