@@ -11,6 +11,7 @@ No Streamlit, no database.
 from __future__ import annotations
 
 import copy
+import email
 import re
 from dataclasses import dataclass, field, asdict
 from datetime import date
@@ -169,9 +170,24 @@ class ParsedPage:
 
 # ------------------------------------------------------------------ helpers
 
+def _text(html: str | bytes) -> str:
+    """The page as text. A page saved as one file ("Webpage, Single File" or Chrome's "Download page":
+    .mht / .mhtml) is a MIME archive of the page and its images and styles: its first HTML part is the page,
+    stored as is, quoted-printable or base64 depending on the browser."""
+    raw = html.decode("utf-8", errors="replace") if isinstance(html, bytes) else html
+    head = raw[:4000]
+    if "MIME-Version:" not in head or "multipart/related" not in head.lower():
+        return raw
+    msg = email.message_from_bytes(html if isinstance(html, bytes) else html.encode("utf-8"))
+    for part in msg.walk():
+        if part.get_content_type() == "text/html":
+            body = part.get_payload(decode=True) or b""
+            return body.decode(part.get_content_charset() or "utf-8", errors="replace")
+    return raw
+
+
 def _soup(html: str | bytes) -> BeautifulSoup:
-    if isinstance(html, bytes):
-        html = html.decode("utf-8", errors="replace")
+    html = _text(html)
     try:
         return BeautifulSoup(html, "lxml")
     except Exception:  # lxml not installed
@@ -417,7 +433,7 @@ def _own_text(tag: Tag) -> str:
 def parse_page(html: str | bytes) -> ParsedPage:
     """Any saved rating page: the match history page (profiel.knltb.nl), the old Rating tab or its
     bare match-list fragment. Never raises on a page it cannot read: problems are in `errors`."""
-    raw = html.decode("utf-8", errors="replace") if isinstance(html, bytes) else html
+    raw = _text(html)
     if is_history_page(raw):
         return parse_history_page(raw)
     soup = _soup(raw)
@@ -581,8 +597,7 @@ NO_HISTORY_MATCHES_MESSAGE = (
 
 def is_history_page(html: str | bytes) -> bool:
     """True for a saved match history page (Wedstrijdgeschiedenis) of profiel.knltb.nl."""
-    if isinstance(html, bytes):
-        html = html.decode("utf-8", errors="replace")
+    html = _text(html)
     return _HISTORY_RE.search(html) is not None
 
 
@@ -817,7 +832,7 @@ def _history_stats(soup: BeautifulSoup) -> dict[str, Tag]:
 def parse_history_page(html: str | bytes, season_label: str | None = None) -> ParsedPage:
     """A saved match history page of profiel.knltb.nl (Padel tab). Never raises. `season_label`: the
     season, when it is known from elsewhere (a season of a file saved by the app's browser script)."""
-    raw = html.decode("utf-8", errors="replace") if isinstance(html, bytes) else html
+    raw = _text(html)
     soup = _soup(raw)
     page = ParsedPage(kind="page", layout="history")
 
@@ -950,7 +965,7 @@ def parse_file(html: str | bytes) -> list[ParsedPage]:
     """Every page in a saved file: one, or one per season for a file made by the app's browser script
     (`padel/browser/save_history.js`), which holds all seasons and all pages of a match history.
     Never raises."""
-    raw = html.decode("utf-8", errors="replace") if isinstance(html, bytes) else html
+    raw = _text(html)
     if not EXPORT_MARKER.search(raw):
         return [parse_page(raw)]
     head = raw[:raw.find("<body")] if "<body" in raw else ""      # the page's address is in there
@@ -1049,8 +1064,7 @@ def _cell_lines(cell: Tag) -> list[str]:
 
 
 def is_category_page(html: str | bytes) -> bool:
-    if isinstance(html, bytes):
-        html = html.decode("utf-8", errors="replace")
+    html = _text(html)
     return re.search(r"<caption[^>]*>\s*Inschrijvingen", html) is not None
 
 

@@ -142,6 +142,10 @@ loader in `db.py` → use it.
   `padel.ui` sets to `open_player_search` (theme cannot import the kit: the kit imports theme). It picks
   from `Ctx.player_labels()` and opens `player_url(id)`, the dashboard. On a phone Quasar shows the
   select's options in its own full-width view; in browser tests pick them by `role=option`.
+- **Pages saved as one file** (`.mht` / `.mhtml`, a phone browser's "save page") are a MIME archive:
+  `parser._text` takes the first HTML part out (as is, quoted-printable or base64), and every parse
+  function reads through it. Both upload fields accept `kit.SAVED_PAGES`; Quasar's uploader drops any
+  other file without a word, so they call `kit.upload_refused` (`on_rejected`) to say so.
 - **Table rows are copied when the table is made.** Anything a cell slot needs (`_id_<col>`, `_note`)
   must be in the row dicts before `ui.table(...)` is called; adding it afterwards silently does nothing.
 - **Never do slow work while a page is being built.** NiceGUI gives up on a page that is not sent

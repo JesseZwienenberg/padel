@@ -430,6 +430,19 @@ async def test_scouting_group_from_a_tournament_page(filled_db, category_page, u
     await user.should_see(marker="tournament-upload")
 
 
+async def test_tournament_page_saved_as_one_file(filled_db, user: User):
+    """A category page saved as .mht (a phone's "save page") makes the group; both upload fields take .mht."""
+    from conftest import FIXTURE, as_mhtml
+    await user.open("/scouting")
+    upload = next(iter(user.find(marker="tournament-upload").elements))
+    assert ".mht" in upload.props["accept"].split(",")
+    html = (FIXTURE.parent / "made_up_category_hd5.html").read_bytes()
+    await upload.handle_uploads([ui.upload.SmallFileUpload("hd5.mht", "multipart/related", as_mhtml(html))])
+    await user.should_see("players in 17 teams", retries=100)
+    await user.open("/import")
+    assert ".mht" in next(iter(user.find(marker="uploader").elements)).props["accept"].split(",")
+
+
 async def test_whatif_opens_with_the_players_in_the_url(filled_db, user: User):
     """A5: /whatif?a=..&b=.. (the links on Compare and Scouting) fills the four players in."""
     with db.session_scope(filled_db) as s:

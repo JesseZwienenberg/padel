@@ -206,6 +206,14 @@ def apply_query() -> None:
         save_prefs("perspective", {"player": ids[0], "seasons": list(app.storage.user.get("season_filter") or [])})
 
 
+SAVED_PAGES = ".html,.htm,.mht,.mhtml"     # saved with Ctrl+S, or as one file (a phone's "save page", .mht)
+
+
+def upload_refused() -> None:
+    """Quasar's uploader drops a file it does not accept without a word: say so."""
+    ui.notify("That file can't be uploaded here: choose a saved page (.html or .mht).", type="warning")
+
+
 def player_url(player_id, page: str = "/") -> str:
     return f"{page}?player={int(player_id)}"
 

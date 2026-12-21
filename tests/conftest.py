@@ -128,3 +128,19 @@ def without_result(history_html: bytes) -> str:
             for text in li.find_all(string=True, recursive=False):
                 text.replace_with("")
     return str(soup)
+
+
+def as_mhtml(html: bytes, encoding: str = "binary") -> bytes:
+    """A page saved as one file (.mht / .mhtml, as Chromium browsers save it): a MIME archive whose first
+    part is the page, stored as is, quoted-printable or base64, followed by its styles."""
+    import base64
+    import quopri
+    body = {"binary": html, "quoted-printable": quopri.encodestring(html),
+            "base64": base64.encodebytes(html)}[encoding]
+    b = b"----MultipartBoundary--made-up----"
+    return (b"From: <Saved by Blink>\r\nSubject: made up\r\nMIME-Version: 1.0\r\n"
+            b"Content-Type: multipart/related;\r\n\ttype=\"text/html\";\r\n\tboundary=\"" + b + b"\"\r\n\r\n\r\n"
+            b"--" + b + b"\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: " + encoding.encode()
+            + b"\r\nContent-Location: https://example.test/page\r\n\r\n" + body + b"\r\n\r\n"
+            b"--" + b + b"\r\nContent-Type: text/css\r\nContent-Transfer-Encoding: binary\r\n\r\nbody{}\r\n\r\n"
+            b"--" + b + b"--\r\n")
