@@ -385,8 +385,9 @@ def resolve_players(session: Session, page: ParsedPage, extra: list[ParsedPlayer
     profile id, or with another member number than the page gives, is someone else. Every player found
     gets the stored member number, so the de-duplication key of a match is the same as when it came from
     an old Rating page; a player without one is in that key by profile id (migration 0007). A stored
-    player with neither (known by name only, from an old Rating page) stays keyed by name: their stored
-    matches are, so the page's profile id is not used for them.
+    player with neither (known by name only) keeps the name key their stored matches have
+    (`ParsedPlayer.stored_key`), so the preview counts right; `import_page` then gives them the page's
+    profile id and moves their stored matches to it (`_adopt_profile_ids`).
 
     Returns {id(parsed player): stored player}. Old Rating pages are left alone (they have member numbers).
     """
@@ -436,9 +437,31 @@ def resolve_players(session: Session, page: ParsedPage, extra: list[ParsedPlayer
         for x in ps:
             found[id(x)] = row
             x.member_no = row.member_no
-            if by_name_only:
-                x.profile_id = None
+            x.stored_key = stored_key(row) if by_name_only else None
     return found
+
+
+def _adopt_profile_ids(session: Session, entries: list[ParsedPlayer], known: dict[int, db.Player]) -> None:
+    """A stored player known by name only who has a profile id on this page gets it, and every stored
+    match of theirs moves from the name to the profile id in its key (one that then is the same as another
+    stored match becomes one). The page's players then use the profile id too. Import only: the preview
+    leaves the database alone."""
+    found: dict[int, tuple[db.Player, str, list[ParsedPlayer]]] = {}
+    for p in entries:
+        row = known.get(id(p))
+        if row is not None and p.stored_key and p.profile_id:
+            found.setdefault(row.id, (row, p.profile_id, []))[2].append(p)
+    for row, profile_id, ps in found.values():
+        if row.member_no or row.profile_id or session.execute(
+                select(db.Player.id).where(db.Player.profile_id == profile_id)).first() is not None:
+            continue
+        row.profile_id = profile_id
+        session.flush()
+        _rekey_matches(session, session.execute(select(db.Match).where(
+            or_(*(getattr(db.Match, slot) == row.id for slot in SLOTS)))).scalars().all())
+        for p in entries:
+            if known.get(id(p)) is row:
+                p.stored_key = None
 
 
 def _get_or_create_player(session: Session, p: ParsedPlayer, cache: dict, counter: list,
@@ -463,7 +486,7 @@ def _get_or_create_player(session: Session, p: ParsedPlayer, cache: dict, counte
         counter[0] += 1
     elif p.name and row.name != p.name:
         row.name = p.name   # names can change; gender and notes are manual and never touched
-    if p.profile_id and row.profile_id is None and session.execute(
+    if p.profile_id and not p.stored_key and row.profile_id is None and session.execute(
             select(db.Player.id).where(db.Player.profile_id == p.profile_id)).first() is None:
         row.profile_id = p.profile_id
     cache[p.key] = row
@@ -505,6 +528,8 @@ def import_page(session: Session, page: ParsedPage, filename: str = "", season: 
                         f"Member {page.member_no}")
         owner_p = ParsedPlayer(name=name, member_no=page.member_no, profile_id=page.profile_id)
     known = resolve_players(session, page, [owner_p]) if history else None
+    if known is not None:
+        _adopt_profile_ids(session, [p for m in page.matches for p in m.players] + ([owner_p] if owner_p else []), known)
     report = validate(page, season, db.get_formula_from_season(session), db.get_gender_constants(session))
     cache: dict[str, db.Player] = {}
     new_players = [0]
@@ -706,6 +731,27 @@ def _fold_match(session: Session, copy: db.Match, original: db.Match) -> None:
     session.flush()
 
 
+def _rekey_matches(session: Session, matches: list[db.Match]) -> tuple[int, int]:
+    """Give these stored matches the key the current rule gives their stored players; a match that then
+    has the key of another stored match is a copy of it and is folded into it. Returns (rekeyed, folded)."""
+    moved = folded = 0
+    for m in matches:
+        rows = [session.get(db.Player, getattr(m, slot)) for slot in SLOTS]
+        key = match_key(m.date, [stored_key(r) for r in rows[:2]], [stored_key(r) for r in rows[2:]], m.sets)
+        if key == m.dedupe_key:
+            continue
+        original = session.execute(select(db.Match).where(db.Match.dedupe_key == key, db.Match.id != m.id)
+                                   ).scalar_one_or_none()
+        if original is None:
+            m.dedupe_key = key
+            moved += 1
+        else:
+            _fold_match(session, m, original)
+            folded += 1
+    session.flush()
+    return moved, folded
+
+
 def merge_players(session: Session, keep_id: int, drop_id: int) -> dict:
     """Merge the copy `drop_id` into `keep_id` (a pair from `find_doubles`): the copy's matches, page
     orders, seasons, imports, notes and group places go to the kept player; a match that is then the same
@@ -718,22 +764,12 @@ def merge_players(session: Session, keep_id: int, drop_id: int) -> dict:
                              ).scalars().all()
     if any(keep.id in [getattr(m, slot) for slot in SLOTS] for m in theirs):
         raise ValueError(f"{keep.name} and the copy play in one match: they are two people.")
-    moved = folded = 0
     for m in theirs:
         for slot in SLOTS:
             if getattr(m, slot) == drop.id:
                 setattr(m, slot, keep.id)
-        rows = [session.get(db.Player, getattr(m, slot)) for slot in SLOTS]
-        key = match_key(m.date, [stored_key(r) for r in rows[:2]], [stored_key(r) for r in rows[2:]], m.sets)
-        original = session.execute(select(db.Match).where(db.Match.dedupe_key == key, db.Match.id != m.id)
-                                   ).scalar_one_or_none()
-        if original is None:
-            m.dedupe_key = key
-            moved += 1
-        else:
-            _fold_match(session, m, original)
-            folded += 1
     session.flush()
+    moved, folded = _rekey_matches(session, theirs)
     for po in session.execute(select(db.PlayerMatchOrder).where(db.PlayerMatchOrder.player_id == drop.id)).scalars().all():
         _move_order(session, po, keep.id, po.match_id)
     for a in session.execute(select(db.MatchAnnotation).where(db.MatchAnnotation.player_id == drop.id)).scalars().all():

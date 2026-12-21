@@ -132,6 +132,8 @@ loader in `db.py` → use it.
 
 ## Pitfalls
 
+- **In a cell slot, `props.value` is the formatted value** ("–" for a missing one, which is truthy):
+  read raw values from `props.row.<col>` (a link would otherwise point to "–").
 - **Table rows are copied when the table is made.** Anything a cell slot needs (`_id_<col>`, `_note`)
   must be in the row dicts before `ui.table(...)` is called; adding it afterwards silently does nothing.
 - **Never do slow work while a page is being built.** NiceGUI gives up on a page that is not sent
@@ -231,8 +233,11 @@ loader in `db.py` → use it.
   `pid:<profile id>`, else `name:<name>`** (`ParsedPlayer.key`; migration 0007 moved stored keys from name
   to profile id, only where the stored key is exactly the old rule's). A player first seen there has no
   member number and keeps the profile id identity even if their own page later shows their number. A
-  stored player known by name only (an old Rating page without their number) stays keyed by name:
-  `resolve_players` drops the page's profile id for them. You on someone else's page link to your own
+  stored player known by name only (an old Rating page without their number, or a bookmark file from
+  before the relative-link fix) keeps their name key in the preview (`ParsedPlayer.stored_key`, set by
+  `resolve_players`); `import_page` then gives them the page's profile id and moves their stored matches
+  to it (`_adopt_profile_ids` → `_rekey_matches`, which folds a match that then has another's key).
+  `_get_or_create_player` never sets a profile id on such a player itself. You on someone else's page link to your own
   Dashboard, so you have no profile id there: you are found by name (and have a member number).
   **Links in a file from the browser script are relative** (`/profiel/<id>`; a page saved with Ctrl+S has
   them absolute): `_PROFILE_RE` takes both. `resolve_players` keeps every appearance of the page's owner

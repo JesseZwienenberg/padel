@@ -195,8 +195,9 @@ def _roster(c: kit.Ctx, group: dict, rows: pd.DataFrame) -> pd.DataFrame:
     t = kit.table(shown, cols, height=620, labels={**ROSTER_LABELS, "status": "List"}, formats=ROSTER_FORMATS)
     # plain links: you open and save the page yourself, the app never contacts the site
     t.add_slot("body-cell-page_url", """
-        <q-td :props="props"><a v-if="props.value" class="ph-link" :href="props.value" target="_blank"
-          rel="noopener noreferrer">{{ props.value.includes('profiel.knltb.nl') ? 'match history' : 'tournament page' }} ↗</a></q-td>""")
+        <q-td :props="props"><a v-if="props.row.page_url" class="ph-link" :href="props.row.page_url"
+          target="_blank" rel="noopener noreferrer">{{ props.row.page_url.includes('profiel.knltb.nl')
+          ? 'match history' : 'tournament page' }} ↗</a></q-td>""")
     t.mark("roster")
     return roster
 
