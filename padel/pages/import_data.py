@@ -296,10 +296,11 @@ _FRESH_LABELS = {"player": "Player", "imported_at": "Imported on", "last_match":
 
 
 def _page_links(t):
-    """A plain link to the player's match history: you open it yourself, the app never contacts the site."""
+    """A plain link to the player's match history: you open it yourself, the app never contacts the site.
+    The raw address (`props.row`), not `props.value`: that is the formatted cell, "–" when there is none."""
     t.add_slot("body-cell-page_url", """
-        <q-td :props="props"><a v-if="props.value" class="ph-link" :href="props.value" target="_blank"
-          rel="noopener noreferrer">match history ↗</a></q-td>""")
+        <q-td :props="props"><a v-if="props.row.page_url" class="ph-link" :href="props.row.page_url"
+          target="_blank" rel="noopener noreferrer">match history ↗</a></q-td>""")
     return t
 
 
