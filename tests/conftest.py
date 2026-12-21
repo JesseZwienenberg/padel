@@ -114,3 +114,17 @@ def export_file(url: str, seasons: list[tuple[str, str]]) -> str:
             '<title>Wedstrijdgeschiedenis | KNLTB</title></head><body>')
     return head + "\n".join(f'<section class="padel-app-season" data-season="{label}">{main}</section>'
                             for label, main in seasons) + "</body></html>"
+
+
+def without_result(history_html: bytes) -> str:
+    """The fixture with its newest match as KNLTB lists it before processing it: no score, no winner."""
+    from bs4 import BeautifulSoup
+    from padel import parser
+    soup = BeautifulSoup(history_html, "html.parser")
+    card = parser._history_cards(soup)[0]
+    for ol in card.find_all("ol")[:2]:
+        ol["class"] = [c for c in ol.get("class", []) if c != "font-bold"]
+        for li in ol.find_all("li", recursive=False):
+            for text in li.find_all(string=True, recursive=False):
+                text.replace_with("")
+    return str(soup)

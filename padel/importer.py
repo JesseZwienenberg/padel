@@ -137,12 +137,20 @@ def validate(page: ParsedPage, season: str | None = None, formula_from: str | No
 
     if page.skipped:
         add("Skipped entries", "warning", f"{len(page.skipped)} entries were skipped.", page.skipped)
+    if page.pending:
+        k = len(page.pending)
+        add("No result yet", "info",
+            f"{k} match{'es' if k != 1 else ''} without a score or result yet: KNLTB has not processed "
+            f"{'them' if k != 1 else 'it'}. Left out; import this page again later to add "
+            f"{'them' if k != 1 else 'it'} with the score.", page.pending)
 
-    # 1. match count vs header
+    # 1. match count vs header (which counts the matches without a result yet too)
     hdr = page.season
     if hdr and hdr.n_matches is not None:
-        n = len(page.matches)
-        detail = f"{n} matches parsed ({walkovers} walkovers), header says {hdr.n_matches}."
+        n = len(page.matches) + len(page.pending)
+        detail = (f"{n} matches parsed ({walkovers} walkovers"
+                  + (f", {len(page.pending)} without a result yet" if page.pending else "")
+                  + f"), header says {hdr.n_matches}.")
         add("Match count", "ok" if n == hdr.n_matches else "warning", detail)
     else:
         add("Match count", "info", f"{len(page.matches)} matches parsed; no header count to compare with.")
@@ -264,11 +272,13 @@ def count_new(session: Session, page: ParsedPage) -> tuple[int, int]:
     resolve_players(session, page)
     stored = set(session.execute(select(db.Match.dedupe_key)).scalars())
     tails = {k.split("|", 1)[1] for k in stored}
+    waiting = _keys_without_result(session)
     new = 0
     for m in page.matches:
         key = dedupe_key(m)
         # a match whose date was inferred may be stored under the real date (see _same_match_other_date)
-        if key not in stored and not (m.date_inferred and key.split("|", 1)[1] in tails):
+        if key not in stored and not (m.date_inferred and key.split("|", 1)[1] in tails) \
+                and not (m.sets and _no_result_key(key) in waiting):
             new += 1
     return new, len(page.matches) - new
 
@@ -284,10 +294,11 @@ def score_conflicts(session: Session, page: ParsedPage) -> list[dict]:
     resolve_players(session, page)
     keys = {dedupe_key(m): m for m in page.matches}
     stored_keys = set(session.execute(select(db.Match.dedupe_key)).scalars())
+    waiting = _keys_without_result(session)
     out = []
     for key, m in keys.items():
-        if key in stored_keys:
-            continue
+        if key in stored_keys or (m.sets and _no_result_key(key) in waiting):
+            continue        # stored, or stored without a result yet: the import fills that one in
         prefix = key.rsplit("|", 1)[0] + "|"
         for other in session.execute(select(db.Match).where(
                 db.Match.dedupe_key.startswith(prefix, autoescape=True))).scalars():
@@ -295,6 +306,25 @@ def score_conflicts(session: Session, page: ParsedPage) -> list[dict]:
                 out.append({"match": m, "stored": other, "key": key})
                 break
     return out
+
+
+def _no_result_key(key: str) -> str:
+    """The key the same match had when it was stored without a score (`match_key` writes 'wo')."""
+    return key.rsplit("|", 1)[0] + "|wo"
+
+
+def _keys_without_result(session: Session) -> set[str]:
+    """Keys of stored matches without a score and without a winner: imported while KNLTB had not
+    processed them yet (before `parser.no_result_yet` left such matches out)."""
+    return set(session.execute(select(db.Match.dedupe_key).where(
+        db.Match.walkover.is_(True), db.Match.winner.is_(None))).scalars())
+
+
+def _stored_without_result(session: Session, key: str, used: set[int]) -> db.Match | None:
+    match = session.execute(select(db.Match).where(
+        db.Match.dedupe_key == _no_result_key(key), db.Match.walkover.is_(True),
+        db.Match.winner.is_(None))).scalar_one_or_none()
+    return None if match is None or match.id in used else match
 
 
 def _update_score(match: db.Match, m: ParsedMatch, key: str, rows: list) -> None:
@@ -349,6 +379,7 @@ class ImportResult:
     n_players_new: int
     report: dict = field(default_factory=dict)
     n_updated: int = 0          # stored matches whose corrected score was taken over
+    n_filled: int = 0           # stored matches without a result yet that got their score
 
 
 # ------------------------------------------------------------------ players of a match history page
@@ -549,7 +580,7 @@ def import_page(session: Session, page: ParsedPage, filename: str = "", season: 
             owner.header_seen_at = db.utcnow()
 
     ordered, _, _ = chronological(page)
-    n_new = n_existing = n_updated = 0
+    n_new = n_existing = n_updated = n_filled = 0
     used: set[int] = set()      # stored matches already matched to a match of this page
     corrected = {x["key"]: x["stored"] for x in score_conflicts(session, page)} if update_scores else {}
     for order, m in enumerate(ordered):
@@ -558,6 +589,9 @@ def import_page(session: Session, page: ParsedPage, filename: str = "", season: 
         match = session.execute(select(db.Match).where(db.Match.dedupe_key == key)).scalar_one_or_none()
         if match is None:
             match = _same_match_other_date(session, m, key, used)
+        if match is None and m.sets and (match := _stored_without_result(session, key, used)) is not None:
+            _update_score(match, m, key, rows)      # nothing was corrected: the result simply came in
+            n_filled += 1
         if match is None and key in corrected and corrected[key].id not in used:
             match = corrected[key]
             _update_score(match, m, key, rows)
@@ -611,7 +645,7 @@ def import_page(session: Session, page: ParsedPage, filename: str = "", season: 
                           n_matches=len(page.matches), n_new=n_new, validation_report=report))
     session.flush()
     return ImportResult(owner.id if owner else None, season, len(page.matches), n_new, n_existing,
-                        new_players[0], report, n_updated)
+                        new_players[0], report, n_updated, n_filled)
 
 
 # ------------------------------------------------------------------ tournament category page

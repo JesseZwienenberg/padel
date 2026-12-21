@@ -207,6 +207,21 @@ async def test_import_match_history_page(filled_db, user: User, history_html):
         assert s.query(db.Player).filter(db.Player.name == "Daan Duinroos").count() == 1
 
 
+async def test_match_without_a_result_yet_is_left_out_of_the_import(empty_db, user: User, history_html):
+    """A match KNLTB has not processed yet (no score, no winner) is named in the preview and not imported."""
+    from conftest import without_result
+    await user.open("/import")
+    upload = next(iter(user.find(kind=ui.upload).elements))
+    await upload.handle_uploads([ui.upload.SmallFileUpload("early.html", "text/html", without_result(history_html).encode())])
+    await user.should_see("5 matches (1 walkovers) + 1 without a result yet · 5 new, 0 already in the database",
+                          retries=100)
+    await user.should_see("all checks ok")
+    user.find(marker="import-button").click()
+    await user.should_see("early.html: 5 new matches", retries=100)
+    with db.session_scope(empty_db) as s:
+        assert s.query(db.Match).count() == 5
+
+
 async def test_own_page_with_a_missing_page(filled_db, user: User, own_history_html):
     """Your own match history, page 1 of 2: imported only after 'Import anyway', with a note to save page 2."""
     await user.open("/import")
