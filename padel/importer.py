@@ -7,7 +7,7 @@ from itertools import permutations
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from padel import db
+from padel import db, parser
 from padel import rating
 from padel.parser import CategoryPage, ParsedMatch, ParsedPage, ParsedPlayer, owner_view, season_start_year
 
@@ -680,13 +680,30 @@ def category_group_name(page: CategoryPage) -> str:
 def import_category(session: Session, page: CategoryPage) -> int:
     """Make (or update) the group of a tournament category from its saved page: the registered teams
     become the group's roster. Importing the same category again replaces the roster, so a list that
-    grew is simply saved and uploaded again. Returns the group id."""
+    grew is simply saved and uploaded again. Returns the group id.
+
+    A file from the browser script also brings what each player played (`page.played`). A player without
+    that in this file (a page saved by hand, or the script stopped early) keeps what an earlier file
+    brought, found by their link in the tournament."""
     if not page.ok:
         raise ValueError("; ".join(page.errors) or "No registered players on this page.")
     gid = db.create_group(session, category_group_name(page))
-    rows = [{"team": t, "slot": i, "name": p.name[:120], "club": (p.club or None) and p.club[:120],
-             "rating": p.rating, "seed": e.seed, "status": (e.status or None) and e.status[:60], "url": p.url}
-            for t, e in enumerate(page.entries, start=1) for i, p in enumerate(e.players, start=1)]
+    before = {parser.player_key(r.url): r for r in session.execute(
+        select(db.GroupRoster).where(db.GroupRoster.group_id == gid)).scalars() if parser.player_key(r.url)}
+    rows = []
+    for t, e in enumerate(page.entries, start=1):
+        for i, p in enumerate(e.players, start=1):
+            row = {"team": t, "slot": i, "name": p.name[:120], "club": (p.club or None) and p.club[:120],
+                   "rating": p.rating, "seed": e.seed, "status": (e.status or None) and e.status[:60], "url": p.url}
+            key = parser.player_key(p.url)
+            h = page.played.get(key) if key else None
+            if h is not None:
+                row.update(profile_guid=h.profile_guid, member_no=h.member_no,
+                           played=[m.to_json() for m in h.matches])
+            elif key in before:
+                old = before[key]
+                row.update(profile_guid=old.profile_guid, member_no=old.member_no, played=old.played)
+            rows.append(row)
     db.set_group_roster(session, gid, rows, page.starts_on)
     return gid
 

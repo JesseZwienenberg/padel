@@ -139,10 +139,13 @@ for the browser console on a PC. The app itself still never contacts the KNLTB s
 - *A group* from Scouting (its page has a button that chooses the group for you): every player of the group.
   A player whose profile link the app does not know yet (a tournament page does not give it, and
   profiel.knltb.nl has no search: a link is only found next to a name in someone's match history) is read as
-  soon as they turn up as partner or opponent on a page that is read. When no group player is left to read
-  and some are still missing, it looks further: it reads the newest two seasons of the partners and
-  opponents it met, the ones met most often first, only to find links (their matches are not imported). It
-  gives up after 40 of them, or after 15 in a row that found nobody; Stop ends it sooner.
+  soon as they turn up as partner or opponent on a page that is read. If the tournament page came in with the
+  bookmark (see Scouting), the app knows whom each missing player played and when: the people among them with
+  a link are read first, from their newest match down to the day they met, until the missing player turns up.
+  When no group player is left to read and some are still missing, it looks further: it reads the newest two
+  seasons of the partners and opponents it met, the ones met most often first, only to find links (their
+  matches are not imported). It gives up after 40 of them, or after 15 in a row that found nobody; Stop ends
+  it sooner.
 
 "Leave out players imported in the last … days" (4 at first) skips whoever you brought in recently; 0 reads
 everyone. In a group those players are still read when the others bring no new links. Tap **Start**, go back to
@@ -235,11 +238,17 @@ The round icons at the top right (a menu button on a phone) lead to:
   (or of the last 12 months while the new season has fewer than five matches), the last 10, the rating
   chart and the latest matches.
 - **Scouting**: groups of players. The quickest way to make one is from a tournament: on MijnKNLTB open
-  the tournament, go to *Onderdelen*, click your category and save that page (the one with the list
-  *Inschrijvingen*; it exists before the schedule does). Upload it on Scouting and the category becomes
-  a group with its registered teams: per player whether their own rating page is imported, when, and
+  the tournament, go to *Onderdelen* and click your category (the page with the list *Inschrijvingen*; it
+  exists before the schedule does). Start the bookmark there and tap **Send to padel app**: the category
+  becomes a group with its registered teams. The bookmark also reads, for every registered player, the padel
+  matches on their MijnKNLTB profile (tournaments of this year and last, padel leagues of the last two
+  seasons; no ratings, MijnKNLTB only shows those to the player), about a minute for a whole category. The
+  app uses them to find each player in your data through a match you already have (also when their name is
+  written differently, and telling two people of one name apart), and to look in the right places when the
+  group is collected on profiel.knltb.nl. Saving the page by hand and uploading it still works, without
+  those matches. Per player the roster shows whether their own rating page is imported, when, and
   whether it is out of date, with a link to open their page yourself (the app never contacts
-  MijnKNLTB). Upload the page again when more teams have registered: the group is updated. "Teams
+  MijnKNLTB). Do it again when more teams have registered: the group is updated. "Teams
   against me" puts every registered team against you and your partner: expected score, win chance and
   what a normal win or loss would do to your rating. A group can also be made by hand (your club,
   people you know) by picking players or pasting names; then "Pairs against me" lists the pairs in the

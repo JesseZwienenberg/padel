@@ -36,9 +36,15 @@ The app is online (Cloud Run + Neon, behind Google sign-in); see README. `REVIEW
 - **Level boundaries are estimates** from the imported headers (`metrics.estimate_level_boundaries`),
   using today's ratings while the level was set on a reference date. Boundaries entered in Settings
   take precedence, per boundary.
-- **Tournament rosters are matched by name** (the category page has no member numbers); two players
-  of one name are told apart by the rating on the list. The draws of a tournament (Groep A, B, ...)
-  are not read, only the registered teams.
+- **Tournament rosters** saved by hand are matched by name (the category page has no member numbers); two
+  players of one name are told apart by the rating on the list. Read with the bookmark, a player is found by
+  their MijnKNLTB profile or member number, or through a stored match they played (same day, partner and
+  opponents). The draws of a tournament (Groep A, B, ...) are not read, only the registered teams.
+- **The category run on MijnKNLTB** was built against the real pages (their markup was looked at in the
+  browser, and four players' profiles were read the same way in 6 seconds) and tested end to end against a
+  stand-in; a whole run of the finished bookmark on the real site has not been watched yet. On
+  profiel.knltb.nl the targeted look still finds the missing player by name: a name written otherwise there
+  than on MijnKNLTB is not found that way (the match's date and the others in it could tell).
 - **The win-chance slope** (1.65) is a one-parameter fit on one region's results; refit it on Data
   checks when the database has grown. It is offered from 300 rated matches.
 - **Member numbers** are assigned team-wise from the H2H link. If the link ever swaps the two players
@@ -51,7 +57,7 @@ The app is online (Cloud Run + Neon, behind Google sign-in); see README. `REVIEW
 - **More players in one run** was tested against a stand-in for profiel.knltb.nl (several players, seasons,
   pages, a stop halfway) and, for the one thing that could not be faked, on the real site: a match history
   opened inside another page of the site loads and can be read. A whole run on the real site has not been
-  watched yet. A group player is found by name only: two people of one name can be mixed up. The wider
+  watched yet. A group player is found by name on profiel.knltb.nl: two people of one name can be mixed up. The wider
   search (partners and opponents, at most 40, newest two seasons) can still miss someone who only played
   people outside that circle, or only in older seasons.
 - **Match history page (profiel.knltb.nl)**: seen as another player's page, the author's own (page 1 of 2)

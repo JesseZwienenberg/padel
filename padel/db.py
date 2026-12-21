@@ -161,6 +161,12 @@ class GroupRoster(Base):
     seed: Mapped[int | None] = mapped_column(Integer)
     status: Mapped[str | None] = mapped_column(String(60))              # "Hoofdschema", "Reservelijst"
     url: Mapped[str | None] = mapped_column(Text)                       # the player's page in the tournament
+    # From the browser script run on the category page (none from a page saved by hand): their MijnKNLTB
+    # profile, the member number in their matches, and those matches as JSON (parser.PlayedMatch.to_json),
+    # to find them in the database or on profiel.knltb.nl through the people they played (metrics.match_roster)
+    profile_guid: Mapped[str | None] = mapped_column(String(36))
+    member_no: Mapped[str | None] = mapped_column(String(20))
+    played: Mapped[str | None] = mapped_column(Text)
 
 
 class Setting(Base):
@@ -439,7 +445,7 @@ def save_level_boundaries(session: Session, df: pd.DataFrame) -> None:
 
 # ------------------------------------------------------------------ groups
 
-ROSTER_FIELDS = ("team", "slot", "name", "club", "rating", "seed", "status", "url")
+ROSTER_FIELDS = ("team", "slot", "name", "club", "rating", "seed", "status", "url", "profile_guid", "member_no", "played")
 
 
 def load_groups(session: Session) -> dict[int, dict]:
@@ -450,19 +456,36 @@ def load_groups(session: Session) -> dict[int, dict]:
         members.setdefault(m.group_id, []).append(m.player_id)
     roster: dict[int, list[dict]] = {}
     for r in session.execute(select(GroupRoster).order_by(GroupRoster.team, GroupRoster.slot)).scalars():
-        roster.setdefault(r.group_id, []).append({f: getattr(r, f) for f in ROSTER_FIELDS})
+        row = {f: getattr(r, f) for f in ROSTER_FIELDS}
+        row["played"] = _played(r.played)
+        roster.setdefault(r.group_id, []).append(row)
     return {g.id: {"name": g.name, "members": sorted(members.get(g.id, [])), "roster": roster.get(g.id, []),
                    "roster_at": g.roster_at, "starts_on": g.starts_on}
             for g in session.execute(select(Group).order_by(Group.name)).scalars()}
 
 
+def _played(text: str | None) -> list[dict] | None:
+    """A roster row's `played` (JSON) as a list, None when there is none or it cannot be read."""
+    if not text:
+        return None
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    return value if isinstance(value, list) else None
+
+
 def set_group_roster(session: Session, group_id: int, rows: list[dict], starts_on: date | None = None) -> None:
-    """Replace the group's roster by `rows` (dicts of ROSTER_FIELDS) and note when that happened."""
+    """Replace the group's roster by `rows` (dicts of ROSTER_FIELDS; `played` a list) and note when that
+    happened."""
     for r in session.execute(select(GroupRoster).where(GroupRoster.group_id == group_id)).scalars():
         session.delete(r)
     session.flush()
     for row in rows:
-        session.add(GroupRoster(group_id=group_id, **{f: row.get(f) for f in ROSTER_FIELDS}))
+        values = {f: row.get(f) for f in ROSTER_FIELDS}
+        if values["played"] is not None and not isinstance(values["played"], str):
+            values["played"] = json.dumps(values["played"], separators=(",", ":"))
+        session.add(GroupRoster(group_id=group_id, **values))
     group = session.get(Group, group_id)
     group.roster_at, group.starts_on = utcnow(), starts_on
 

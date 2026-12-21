@@ -20,7 +20,9 @@ _spec.loader.exec_module(anon)
 
 def players_on(raw: str) -> set[str]:
     if parser.is_category_page(raw):
-        return {p.name for p in parser.parse_category_page(raw).players}
+        page = parser.parse_category_page(raw)
+        played = {n for h in page.played.values() for m in h.matches for n in [h.name, *m.partner, *m.opponents]}
+        return {p.name for p in page.players} | played
     page = parser.parse_page(raw)
     return {p.name for m in page.matches for p in m.players} | {page.owner_name}
 
