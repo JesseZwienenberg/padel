@@ -51,8 +51,9 @@ The app is online (Cloud Run + Neon, behind Google sign-in); see README. `REVIEW
 - **More players in one run** was tested against a stand-in for profiel.knltb.nl (several players, seasons,
   pages, a stop halfway) and, for the one thing that could not be faked, on the real site: a match history
   opened inside another page of the site loads and can be read. A whole run on the real site has not been
-  watched yet. A group player is found by name only: two people of one name can be mixed up, and someone
-  who never played with or against anyone that is read stays "no link found".
+  watched yet. A group player is found by name only: two people of one name can be mixed up. The wider
+  search (partners and opponents, at most 40, newest two seasons) can still miss someone who only played
+  people outside that circle, or only in older seasons.
 - **Match history page (profiel.knltb.nl)**: seen as another player's page, the author's own (page 1 of 2)
   and, live in the browser, three seasons (6, 24, 12 matches) through the browser script. Not seen
   yet: a retirement (the team that gave up is taken to be the losing one), league team names (not on

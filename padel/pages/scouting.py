@@ -179,8 +179,9 @@ def _player_rows(c: kit.Ctx, members: list[int]) -> pd.DataFrame:
 COLLECT_HELP = ("The bookmark from the Import page can read the match histories of this whole group in one go. "
                 "Tap the button, start the bookmark (psave) on the KNLTB page that opens, tap **More players** "
                 "there and then **Start**: this group is chosen already. Players without a known link to their "
-                "profile are read as soon as they turn up as partner or opponent of someone who is read. You can "
-                "stop it at any time and keep what was read.")
+                "profile are read as soon as they turn up as partner or opponent of someone who is read; when nobody "
+                "else is left, it also looks at the partners and opponents it met, to find them. You can stop it "
+                "at any time and keep what was read.")
 
 
 def _collect_help(gid: int) -> None:

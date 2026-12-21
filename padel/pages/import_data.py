@@ -313,7 +313,9 @@ def _collect(c: kit.Ctx) -> None:
         return (f"{n} player{'s' if n != 1 else ''} of this group to read."
                 + (f" {skipped['recent']} {last}: only read when others cannot be found." if skipped["recent"] else "")
                 + (f" {skipped['no_link']} without a link to their profile yet: read as soon as they turn up as "
-                   "partner or opponent on a page that is read." if skipped["no_link"] else ""))
+                   "partner or opponent on a page that is read. When nobody else is left, their partners and "
+                   "opponents are looked at too, to find them (only to find links: their matches are not "
+                   "imported)." if skipped["no_link"] else ""))
 
     async def start() -> None:
         j = job()
