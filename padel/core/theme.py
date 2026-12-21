@@ -293,9 +293,8 @@ def page_shell(title: str, *, subtitle: str = "", active: str = ""):
                     "click", lambda: ui.navigate.to("/")):
                 ui.element("div").classes("ph-ball")
                 ui.label("Padel").classes("ph-display text-xl")
-            with ui.row().classes("items-center gap-2 no-wrap"):     # the way back to the hub: far right
+            with ui.row().classes("items-center gap-2 no-wrap"):
                 _nav(active)
-                hub_button()
         with ui.element("div").classes("ph-content"):
             with ui.column().classes("w-full gap-4"):
                 with ui.column().classes("gap-0").style("margin-bottom:2px"):
@@ -306,6 +305,8 @@ def page_shell(title: str, *, subtitle: str = "", active: str = ""):
 
 
 def _nav(active: str) -> None:
+    """The navigation, then the way back to the hub: after the icons on a wide screen, and on a phone
+    just left of the menu button, which stays the rightmost."""
     with ui.row().classes("ph-nav-wide items-center gap-1 no-wrap"):
         for i, (_group, items) in enumerate(NAV):
             if i:
@@ -332,6 +333,7 @@ def _nav(active: str) -> None:
                         "background:rgba(139,92,246,.22)" if key == active else ""):
                     ui.icon(icon).classes("text-xl").style(f"color:{MUTED}")
                     ui.label(label)
+    hub_button()
     with ui.row().classes("ph-nav-narrow items-center"):
         ui.button(icon="menu", color=None, on_click=menu.open).props("round flat").classes(
             "ph-navdot").style(f"color:{INK}").tooltip("Menu")
