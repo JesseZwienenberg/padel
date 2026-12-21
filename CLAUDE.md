@@ -21,8 +21,9 @@ padel/core/config.py paths and env vars (PADEL_PORT, PADEL_DATA, PADEL_STORAGE_S
 padel/core/theme.py  palette, CSS, page_shell(), NAV, card/grid/metric/heading/note
 padel/core/db.py     URL normalising + Alembic runner (upgrade at startup)
 padel/core/idle.py   online only (IDLE_MINUTES): idle tab -> /paused; lost connection -> reload
-padel/browser/       save_history.js: the browser script (bookmark) that collects a whole match history;
-                     receive_history.js: takes it from the profiel.knltb.nl tab on the Import page
+padel/browser/       save_history.js: the browser script (bookmark) that collects a whole match history, or
+                     on MijnKNLTB a tournament category with its players' matches;
+                     receive_history.js: takes the file from the KNLTB tab on the Import / Scouting page
 padel/pages/*.py     one page each, exposing render() (15 pages; scouting.py = groups)
 padel/migrations/    Alembic env.py + versions/
 tests/               logic tests, test_migrations.py, test_app.py (NiceGUI user fixture),
@@ -259,8 +260,11 @@ loader in `db.py` → use it.
   (`data-partial="1"`); older "done" seasons not at all. "Stop" (and a page that fails) drops the season in
   progress: **a season is in the file whole, or down to the cut-off, or not at all**, otherwise a later
   update would stop above the gap. Group players without a link (`find`) are matched by name to the links on
-  every page read; players imported in the last days (`recent`) are only read when that brings nothing new.
-  Then **the wider search**: the partners and opponents met on the pages read (`met`, weighted 3 on a group
+  every page read. Then **the targeted look** (`via`, `metrics.roster_bridges`): stored players with a link who
+  played a `find` player in what the category run read on MijnKNLTB, most recent meeting first; each is read
+  from the top down to 14 days before the oldest day they met (`aim.until`), and no further once the players
+  it is for are found (`aim.enough`); their matches are not in the file. Players imported in the last days
+  (`recent`) are only read when that brings nothing new. Then **the wider search**: the partners and opponents met on the pages read (`met`, weighted 3 on a group
   player's page, 1 on a wider-search page) are read, most met first, newest `BRIDGE_SEASONS` (2) seasons
   only, into a scratch list: they only feed links, their matches are not in the file (they would become
   "imported" players and join every update). It stops at `BRIDGE_MAX` (40) or after `BRIDGE_DRY` (15) in a
@@ -316,10 +320,34 @@ loader in `db.py` → use it.
   (`_fold_match`), and the copy is deleted. Never merged on its own (no migration): two name-only players,
   two with ids, or a pair that plays in one match may be two people. `importer.match_key` / `stored_key`
   build a key from stored rows by the same rule as `dedupe_key` / `ParsedPlayer.key`.
-- **A group's roster is matched to players on load, by name.** `group_roster` holds the registered
+- **A group's roster is matched to players on load.** `group_roster` holds the registered
   players of a saved tournament category page (`parser.parse_category_page`, `importer.import_category`);
   the page has no member numbers and most of those players are not in `players` yet. `kit.ctx()` adds
-  the matched ids to the group's `members` (`metrics.match_roster`); never store that link.
+  the matched ids to the group's `members` (`metrics.match_roster`); never store that link. A row from the
+  category run (below) is found by `profile_guid` (= `players.profile_guid`), else `member_no`, else through
+  a stored match (`_SharedMatches`: same day, the partner and both opponents fit = 2 votes, two of the three = 1;
+  at least 2 and nobody else as many), else by name. Member numbers count there only when the player's own is
+  known: the H2H link lists all four, not reliably in row order.
+- **The category run on MijnKNLTB** (the bookmark on `mijnknltb.toernooi.nl`, `category()` in the script). On
+  the page with the "Inschrijvingen" table it reads, for every registered player, with plain `fetch` of that
+  site (no iframe, no clicking; 0.4-0.8 s between pages): their page in the tournament (`/sport/player.aspx`,
+  which the site sends on to `/tournament/<id>/player/<n>`), the profile link there
+  (`.page-subhead a[href*="/player-profile/"]`), `<profile>/tournaments` (the year marked
+  `.page-nav__item--active`) and the year before it (`a.page-nav__link` to `/tournaments/<year>`), and the
+  newest two `/leagues/<year>` pages, following "Wedstrijden van …" in every `.module--card` whose `.tag` says
+  Padel. Tournament matches are kept only under an `h4.module-divider` "Onderdeel: Padel …" (the profile has
+  tennis too). Another player's Rating tab is empty: no ratings here. The file: `<section
+  class="padel-app-category">` (the page's body, links made absolute) and per player `<section
+  class="padel-app-played" data-player=… data-name=… data-profile=…>` with the `div.match` blocks
+  (`parser.parse_played` → `PlayedHistory`; doubles with a date and a result; their member number is the one in
+  ≥ 80 % of their matches and only if no other is as frequent). Players are joined to the roster with
+  `parser.player_key` (tournament id + player number, however the link is written). "Send to padel app" opens
+  `/scouting?from=mijnknltb`, where `browser.receiver(id, browser.TOURNAMENT_SITE)` gives the file to the
+  category uploader (it imports at once, as an upload does). Stored per roster row as `profile_guid`,
+  `member_no` and `played` (JSON of `PlayedMatch.to_json`, migration 0008); a later file, or a page saved by
+  hand, without a player's matches keeps the ones stored before (`import_category`). The fixture
+  `made_up_category_bundle.html` is the made-up category page in this format; `test_fixtures_are_made_up`
+  also checks the names in its matches.
 - **A new table** is picked up by `scripts/migrate_to_cloud.py` automatically (it copies every
   model in `db.Base.metadata`, parents first); give it a primary key.
 - **Cold starts.** Online, the first request after a quiet spell starts the app (a few seconds,
