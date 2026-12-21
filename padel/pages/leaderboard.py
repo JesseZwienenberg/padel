@@ -48,7 +48,7 @@ def _leaderboard(c: kit.Ctx) -> None:
         "min_matches": metrics.LEADERBOARD_MIN_MATCHES, "rating_on": False, "full_only": False,
         "min_rating": metrics.LEADERBOARD_RATING_CUTOFF, "cols": list(metrics.DEFAULT_LEADERBOARD_COLUMNS),
         "sort": "rating_now", "ascending": True, "group": None, "gender": None, "since": None,
-        "mine_only": True})
+        "mine_only": True, "starring": False})
     groups = c.groups or {}
     if f["group"] not in groups:
         f["group"] = None
@@ -146,10 +146,23 @@ def _leaderboard(c: kit.Ctx) -> None:
             return
         df = df.assign(_note=df["history"].where(df["history"] == "partial", None), _dim=stale,
                        _star=[kit.star_state(p) for p in df["player_id"]])
+        if c.me_id is not None:
+            # the stars stay out of sight until asked for; the switch only shows or hides them (no new list)
+            def set_starring(e) -> None:
+                f["starring"] = bool(e.value)
+                remember()
+                if table["t"] is not None:
+                    (table["t"].classes(add="ph-starring") if f["starring"]
+                     else table["t"].classes(remove="ph-starring"))
+            ui.switch("Star players", value=f["starring"], on_change=set_starring).props("dense").classes(
+                "text-sm").tooltip("Shows a small star after every name: tap it to add that player to your "
+                                   "players, or to take off one you added.").mark("star-players")
         table["t"] = kit.ranked_table(df, ["player", *f["cols"]], sort=f["sort"], ascending=f["ascending"],
                                       on_sort=sort_on, selected_id=pid, height=600,
                                       extra={"_note": "_note", "_dim": "_dim", "_id": "player_id", "_star": "_star"},
                                       dim_columns=("rating_now",), on_star=star)
+        if f["starring"]:
+            table["t"].classes(add="ph-starring")
 
     def set_min_matches(e) -> None:
         if e.value is None:                 # the field was emptied: keep the cutoff until a number is typed

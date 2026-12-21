@@ -144,6 +144,9 @@ async def test_star_in_the_leaderboard_changes_the_row_in_place(mixed_db, user: 
     next(iter(user.find(marker="min-matches").elements)).set_value(1)
     await user.should_see("players · at least 1 match")
     table = next(e for e in user.find(kind=ui.table).elements if "ph-ranked" in e.classes)
+    assert "ph-starring" not in table.classes                    # the stars are out of sight at first
+    next(iter(user.find(marker="star-players").elements)).set_value(True)
+    assert "ph-starring" in table.classes                        # shown, without a new list
     row = next(r for r in table.rows if r.get("_star") == "off")
     pid = row["_id"]
     assert row["_who"] == "ph-other"
@@ -155,6 +158,8 @@ async def test_star_in_the_leaderboard_changes_the_row_in_place(mixed_db, user: 
         assert db.get_added_players(s) == {pid}
     row = next(r for r in table.rows if r.get("_id") == pid)
     assert row["_star"] == "on" and row["_who"] == ""          # the same table, changed in place
+    await user.open("/leaderboard")                              # remembered
+    assert next(iter(user.find(marker="star-players").elements)).value is True
 
 
 async def test_star_adds_a_player_to_my_players(mixed_db, user: User):

@@ -158,7 +158,9 @@ loader in `db.py` → use it.
   run (`update_job(entries, mine)`) leave the others out. **A star changes my players only**: use
   `kit.set_my_player`, never `kit.refresh()`, which would throw away the leaderboard rows. In the Leaderboard
   a row's star (`kit.star_state`, `ranked_table(on_star=…)`) changes that row in place (`kit.set_star_rows`):
-  drawing the list again would scroll back to the top.
+  drawing the list again would scroll back to the top. The stars are hidden until "Star players" (`starring`,
+  remembered) adds `ph-starring` to the table; the theme then shows them small and faint, with a 32 px tap
+  area (negative margins, so the rows keep their height).
 - **Table rows are copied when the table is made.** Anything a cell slot needs (`_id_<col>`, `_note`)
   must be in the row dicts before `ui.table(...)` is called; adding it afterwards silently does nothing.
 - **Leaderboard rows are kept per player** (`Ctx.leaderboard(min_matches, only)`, `_leaderboards`): a row
