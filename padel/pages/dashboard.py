@@ -122,9 +122,7 @@ def _star(c, pid: int) -> None:
     added = pid in c.added
 
     def toggle() -> None:
-        with db.session_scope() as s:
-            db.set_player_added(s, pid, not added)
-        kit.refresh()
+        kit.set_my_player(pid, not added)       # keeps the rest of the data (and the leaderboard) as it is
         ui.navigate.reload()
     ui.button(icon="star" if added else "star_outline", color=None, on_click=toggle).props(
         "flat round dense").style(f"color:{theme.ACCENT if added else theme.MUTED}").tooltip(

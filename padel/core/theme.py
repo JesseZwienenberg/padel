@@ -136,6 +136,13 @@ html, body {{ background:{BG}; color:var(--ph-ink);
   border-bottom:1px solid rgba(200,240,74,.35) !important; }}
 .ph-ranked tr.ph-pin td:first-child {{ z-index:3; left:0; }}
 .ph-pin-icon {{ color:{ACCENT}; vertical-align:-2px; }}
+/* the stars in a ranked table: hidden until "Star players" is on (.ph-starring on the table), then small and
+   faint; the button keeps a finger-sized tap area around the small icon (the negative margins keep the row
+   as high as it was) */
+.ph-star {{ display:none !important; }}
+.ph-starring .ph-star {{ display:inline-flex !important; color:{MUTED}; opacity:.5; font-size:8px !important;
+  min-width:32px; min-height:32px; margin:-12px -10px -12px -6px; }}
+.ph-starring .ph-star.ph-star-on {{ color:{ACCENT}; opacity:.9; }}
 /* a small note after the name (e.g. "partial"), and a greyed cell (e.g. an old rating) */
 .ph-rownote {{ margin-left:8px; padding:1px 6px; border-radius:8px; font-size:10.5px; letter-spacing:.03em;
   color:var(--ph-muted); border:1px solid var(--ph-line); white-space:nowrap; text-indent:0;

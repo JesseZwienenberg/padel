@@ -155,9 +155,18 @@ loader in `db.py` → use it.
   name must do the same. `Ctx.player_labels` lists my players first, so `kit.grey_others(select)` can grey
   the other options of a player picker with one index (NiceGUI numbers the options in order); use it on
   every new player picker. The Leaderboard's "Only my players" (`mine_only`, on by default) and the update
-  run (`update_job(entries, mine)`) leave the others out.
+  run (`update_job(entries, mine)`) leave the others out. **A star changes my players only**: use
+  `kit.set_my_player`, never `kit.refresh()`, which would throw away the leaderboard rows. In the Leaderboard
+  a row's star (`kit.star_state`, `ranked_table(on_star=…)`) changes that row in place (`kit.set_star_rows`):
+  drawing the list again would scroll back to the top. The stars are hidden until "Star players" (`starring`,
+  remembered) adds `ph-starring` to the table; the theme then shows them small and faint, with a 32 px tap
+  area (negative margins, so the rows keep their height).
 - **Table rows are copied when the table is made.** Anything a cell slot needs (`_id_<col>`, `_note`)
   must be in the row dicts before `ui.table(...)` is called; adding it afterwards silently does nothing.
+- **Leaderboard rows are kept per player** (`Ctx.leaderboard(min_matches, only)`, `_leaderboards`): a row
+  depends on that player alone, so only the players that can be shown (cutoff, my players, group) are
+  computed, each once, until `refresh()`. Parts are put together with `metrics.finish_leaderboard`
+  (namesakes, order); `metrics.leaderboard(..., finish=False)` gives a part.
 - **Never do slow work while a page is being built.** NiceGUI gives up on a page that is not sent
   within 3 seconds. Slow work (the leaderboard of hundreds of players) shows a note, starts from a
   `ui.timer(0.05, build, once=True)` that awaits `run.io_bound(...)`, and refreshes when done. (A page's
