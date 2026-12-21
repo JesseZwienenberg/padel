@@ -1452,12 +1452,14 @@ ROSTER_STATES = ("not in database", "no own page", "out of date", "imported")
 
 
 def roster_table(roster: list[dict], ids: list[int | None], roster_at, known: pd.DataFrame | None,
-                 fresh: pd.DataFrame | None, counts: pd.Series | None = None) -> pd.DataFrame:
+                 fresh: pd.DataFrame | None, counts: pd.Series | None = None,
+                 profiles: dict | None = None) -> pd.DataFrame:
     """A tournament category's registered players, one row each, with what the database has on them.
 
     roster / ids: the roster rows and their player ids (`match_roster`); roster_at: when the category
     page was imported; known: leaderboard rows of those players (rating_now, rating_date); fresh:
-    `import_freshness`; counts: matches per player id.
+    `import_freshness`; counts: matches per player id; profiles: {player id: profile id on
+    profiel.knltb.nl}, known for everyone who appeared on an imported match history, own page or not.
 
     state:  "not in database" (import a page on which they appear), "no own page" (only known
             through other players' pages), "out of date" (their own page is imported, but newer
@@ -1497,7 +1499,7 @@ def roster_table(roster: list[dict], ids: list[int | None], roster_at, known: pd
             "state": state, "imported_at": o["imported_at"] if o else pd.NaT,
             "last_match": o["last_match"] if o else pd.NaT,
             "newer_elsewhere": o["newer_elsewhere"] if o else None,
-            "page_url": (o or {}).get("page_url") or r.get("url"),
+            "page_url": ((o or {}).get("page_url") or rating_page_url((profiles or {}).get(pid)) or r.get("url")),
         })
     return pd.DataFrame(rows, columns=cols)
 

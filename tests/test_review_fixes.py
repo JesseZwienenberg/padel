@@ -556,6 +556,10 @@ def test_roster_table_says_what_the_database_has():
     assert list(t["state"]) == ["imported", "out of date", "no own page", "not in database"]
     assert list(t["page_url"]) == ["r/1", "r/2", "t/3", "t/4"]              # rating page when the profile is known
     assert t.loc[1, "imported_at"] == pd.Timestamp("2026-10-02") and t.loc[1, "newer_elsewhere"] == 2
+    # a player without an own page, whose profile is known from someone else's page: their match history
+    linked = metrics.roster_table(roster, [1, 2, 3, None], pd.Timestamp("2026-11-15 10:00"), known, fresh,
+                                  pd.Series({1: 40, 2: 30, 3: 4}), {3: "003FAKE00000003AAA", 2: None})
+    assert list(linked["page_url"]) == ["r/1", "r/2", metrics.rating_page_url("003FAKE00000003AAA"), "t/4"]
     # the rating on the list, unless the database has one from after the list was saved
     assert list(t["rating_use"]) == [5.40, 5.6, 6.0, 6.1] and list(t["matches"]) == [40, 30, 4, 0]
     assert metrics.roster_summary(t) == ("4 players in 2 teams · 2 pages imported (1 out of date) · "

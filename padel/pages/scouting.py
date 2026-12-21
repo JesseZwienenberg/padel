@@ -202,7 +202,7 @@ def _roster(c: kit.Ctx, group: dict, rows: pd.DataFrame) -> pd.DataFrame:
     imported and how recent it is, with a link to open each player's page by hand."""
     fresh = metrics.import_freshness(c.seasons, c.imports, c.raw, c.orders, c.players, c.me_id)
     roster = metrics.roster_table(group["roster"], group["roster_ids"], group["roster_at"], rows, fresh,
-                                  c.match_counts())
+                                  c.match_counts(), dict(zip(c.players["player_id"], c.players["profile_id"])))
     when = f"list of {pd.Timestamp(group['roster_at']):%-d %b %Y}" if group["roster_at"] else None
     start = f"starts {pd.Timestamp(group['starts_on']):%-d %b %Y}" if group["starts_on"] else None
     theme.heading("Registered teams", " · ".join(x for x in (metrics.roster_summary(roster), start, when) if x))
