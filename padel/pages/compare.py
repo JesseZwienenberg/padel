@@ -66,10 +66,10 @@ def _body(c: kit.Ctx, pid: int, t) -> None:
         kit.save_prefs("compare", {"with": state["chosen"]})
         comparison.refresh()
 
-    ui.select(others, value=state["chosen"], label=f"Compare {labels[pid]} with", multiple=True,
-              with_input=True, on_change=choose).props(
+    kit.grey_others(ui.select(others, value=state["chosen"], label=f"Compare {labels[pid]} with", multiple=True,
+                              with_input=True, on_change=choose).props(
         f"outlined dense use-chips options-dense max-values={MAX_PLAYERS}").classes("w-full").style(
-        "max-width:720px")
+        "max-width:720px"))
 
     @ui.refreshable
     def comparison() -> None:

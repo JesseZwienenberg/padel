@@ -13,15 +13,18 @@ from padel.core import theme
 def render() -> None:
     c = kit.ctx()
     with theme.page_shell("Leaderboard", active="leaderboard", subtitle=(
-            "Every player in the database. Tap a column header to sort; the small number before a name is "
-            "the rank on that column.")):
+            "Your players, or with the switch off everyone in the database. Tap a column header to sort; the "
+            "small number before a name is the rank on that column.")):
         if kit.no_data(c):
             return
         _leaderboard(c)
 
 
-def _why_hidden(c: kit.Ctx, board, pid: int, min_matches: int, min_rating: float | None) -> str:
+def _why_hidden(c: kit.Ctx, board, pid: int, min_matches: int, min_rating: float | None,
+                mine_only: bool = False) -> str:
     """Which cutoff keeps the selected player out of the list."""
+    if mine_only and c.me_id is not None and pid not in c.mine:
+        return "they are not one of your players (switch off 'Only my players', or add them with the star on their Dashboard)"
     row = board[board["player_id"] == pid]
     if row.empty:
         n = int(c.match_counts().get(pid, 0))
@@ -42,7 +45,8 @@ def _leaderboard(c: kit.Ctx) -> None:
     f = kit.load_prefs("leaderboard", {
         "min_matches": metrics.LEADERBOARD_MIN_MATCHES, "rating_on": False, "full_only": False,
         "min_rating": metrics.LEADERBOARD_RATING_CUTOFF, "cols": list(metrics.DEFAULT_LEADERBOARD_COLUMNS),
-        "sort": "rating_now", "ascending": True, "group": None, "gender": None, "since": None})
+        "sort": "rating_now", "ascending": True, "group": None, "gender": None, "since": None,
+        "mine_only": True})
     groups = c.groups or {}
     if f["group"] not in groups:
         f["group"] = None
@@ -92,11 +96,16 @@ def _leaderboard(c: kit.Ctx) -> None:
             return
         board = c.leaderboard(f["min_matches"])
         only = set(groups[f["group"]]["members"]) if f["group"] in groups else None
+        mine_only = f["mine_only"] and c.me_id is not None
+        if mine_only:       # my players: everyone I played with, and the ones I added
+            only = set(c.mine) if only is None else only & set(c.mine)
         df = metrics.filter_leaderboard(board, f["min_matches"], min_rating, f["full_only"], only,
                                         f["gender"], f["since"])
         n = f["min_matches"]
         text = f"{len(df)} of {total} players · at least {n} match{'' if n == 1 else 'es'}"
-        if only is not None:
+        if mine_only:
+            text += " · my players"
+        if f["group"] in groups:
             text += f" · group '{groups[f['group']]['name']}'"
         if f["gender"]:
             text += f" · {'men' if f['gender'] == 'M' else 'women'}"
@@ -119,7 +128,7 @@ def _leaderboard(c: kit.Ctx) -> None:
             ui.label(" · ".join(parts) + ".").classes("ph-muted text-sm").mark("leaderboard-coverage")
         if pid not in set(df["player_id"]):
             ui.label(f"{labels.get(pid, 'The selected player')} is not in this list: "
-                     f"{_why_hidden(c, board, pid, f['min_matches'], min_rating)}.").classes(
+                     f"{_why_hidden(c, board, pid, f['min_matches'], min_rating, mine_only)}.").classes(
                 "ph-muted text-sm").mark("leaderboard-hidden")
         if df.empty:
             theme.note("No players for these cutoffs.")
@@ -146,6 +155,11 @@ def _leaderboard(c: kit.Ctx) -> None:
         if e.value is None:
             return
         f["min_rating"] = e.value
+        remember()
+        result.refresh()
+
+    def set_mine_only(e) -> None:
+        f["mine_only"] = bool(e.value)
         remember()
         result.refresh()
 
@@ -201,6 +215,10 @@ def _leaderboard(c: kit.Ctx) -> None:
         ui.input("Played since", value=f["since"] or "", on_change=set_since).props(
             "outlined dense type=date clearable stack-label").style("width:170px").tooltip(
             "Only players with a match on or after this day.").mark("since")
+        if c.me_id is not None:
+            ui.switch("Only my players", value=f["mine_only"], on_change=set_mine_only).tooltip(
+                "Everyone you played with or against, and the players you added with the star on their "
+                "Dashboard. Off: every player in the database.").mark("mine-only")
         ui.switch("Only full histories", value=f["full_only"], on_change=set_full_only).tooltip(
             "Only players whose own page was imported. For the others only the matches against or with "
             "imported players are known, which is a biased sample.").mark("full-only")

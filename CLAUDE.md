@@ -146,6 +146,16 @@ loader in `db.py` → use it.
   `parser._text` takes the first HTML part out (as is, quoted-printable or base64), and every parse
   function reads through it. Both upload fields accept `kit.SAVED_PAGES`; Quasar's uploader drops any
   other file without a word, so they call `kit.upload_refused` (`on_rejected`) to say so.
+- **My players** (`Ctx.mine`, `metrics.my_players`): everyone in a played match with me, me, and the players
+  added with the star on their Dashboard (`db.get_added_players` / `set_player_added`, a settings row;
+  `merge_players` moves an added copy to the kept player). Nothing is stored for the rest: it is worked out
+  on load. Outside it a name is grey: `kit.who(pid)` gives the class (`ph-other` in the theme), and every
+  place that draws a player's name passes it (`_player_links` / the ranked table add `_who_<col>` / `_who`
+  to the rows, the phone match list and the Dashboard header use it directly). A new place that shows a
+  name must do the same. `Ctx.player_labels` lists my players first, so `kit.grey_others(select)` can grey
+  the other options of a player picker with one index (NiceGUI numbers the options in order); use it on
+  every new player picker. The Leaderboard's "Only my players" (`mine_only`, on by default) and the update
+  run (`update_job(entries, mine)`) leave the others out.
 - **Table rows are copied when the table is made.** Anything a cell slot needs (`_id_<col>`, `_note`)
   must be in the row dicts before `ui.table(...)` is called; adding it afterwards silently does nothing.
 - **Never do slow work while a page is being built.** NiceGUI gives up on a page that is not sent

@@ -19,9 +19,9 @@ def render() -> None:
         theme.heading("General")
         with theme.card(cls="w-full"):
             with ui.column().classes("w-full gap-3").style("max-width:520px"):
-                me = ui.select(labels, value=c.me_id if c.me_id in labels else None, with_input=True,
-                               label="Me" if labels else "Me (import a page first)").props(
-                    "outlined dense options-dense").classes("w-full")
+                me = kit.grey_others(ui.select(labels, value=c.me_id if c.me_id in labels else None, with_input=True,
+                                               label="Me" if labels else "Me (import a page first)").props(
+                    "outlined dense options-dense").classes("w-full"))
                 gender_inputs = []
                 with ui.row().classes("w-full gap-2").style("flex-wrap:wrap"):
                     for i, (label, tip) in enumerate([

@@ -97,22 +97,72 @@ async def test_explorer_counts_and_filters(filled_db, user: User):
 async def test_leaderboard_cutoffs(filled_db, user: User):
     await user.open("/leaderboard")
     # by default only the match cutoff is on: 10 matches, no rating cutoff
-    await user.should_see("2 of 100 players · at least 10 matches")
+    await user.should_see("2 of 100 players · at least 10 matches · my players")
     await user.should_not_see("or higher")
     set_value = lambda marker, v: next(iter(user.find(marker=marker).elements)).set_value(v)
     set_value("min-matches", 1)
-    await user.should_see("100 of 100 players · at least 1 match")
+    await user.should_see("100 of 100 players · at least 1 match · my players")
     set_value("rating-switch", True)                      # on, at its default of 4.0: keeps players rated 4.0 or higher
-    await user.should_see("100 of 100 players · at least 1 match · rating 4.00 or higher")
+    await user.should_see("100 of 100 players · at least 1 match · my players · rating 4.00 or higher")
     set_value("min-rating", 5.0)
-    await user.should_see("96 of 100 players · at least 1 match · rating 5.00 or higher")
+    await user.should_see("96 of 100 players · at least 1 match · my players · rating 5.00 or higher")
     set_value("min-rating", 9.5)
-    await user.should_see("0 of 100 players · at least 1 match · rating 9.50 or higher")
+    await user.should_see("0 of 100 players · at least 1 match · my players · rating 9.50 or higher")
     await user.should_see("No players for these cutoffs.")
     set_value("rating-switch", False)
-    await user.should_see("100 of 100 players · at least 1 match")
+    await user.should_see("100 of 100 players · at least 1 match · my players")
     set_value("min-matches", 10)
-    await user.should_see("2 of 100 players · at least 10 matches")
+    await user.should_see("2 of 100 players · at least 10 matches · my players")
+
+
+@pytest.fixture()
+def mixed_db(filled_db, history_page):
+    """My page and Olaf's: Olaf's opponents never played me, so they are not my players."""
+    with db.session_scope(filled_db) as s:
+        importer.import_page(s, copy.deepcopy(history_page), "olaf.html")
+    kit.refresh()
+    return filled_db
+
+
+async def test_leaderboard_shows_only_my_players_by_default(mixed_db, user: User):
+    await user.open("/leaderboard")
+    next(iter(user.find(marker="min-matches").elements)).set_value(1)
+    c = kit.ctx()
+    total, mine = len(c.match_counts()), len(set(c.match_counts().index) & c.mine)
+    assert mine < total
+    await user.should_see(f"{mine} of {total} players · at least 1 match · my players")
+    next(iter(user.find(marker="mine-only").elements)).set_value(False)
+    await user.should_see(f"{total} of {total} players · at least 1 match")
+    await user.open("/leaderboard")                         # remembered
+    assert next(iter(user.find(marker="mine-only").elements)).value is False
+
+
+async def test_star_adds_a_player_to_my_players(mixed_db, user: User):
+    c = kit.ctx()
+    stranger = next(pid for pid in c.player_labels() if pid not in c.mine)
+    partner = next(pid for pid in c.player_labels() if pid in c.mine and pid != c.me_id)
+    await user.open(f"/?player={c.me_id}")
+    await user.should_not_see(marker="my-player-star")      # not on your own page
+    await user.open(f"/?player={partner}")
+    await user.should_see(marker="my-player-star")          # a filled star: you played together
+    await user.should_not_see(kind=ui.button, marker="my-player-star")      # nothing to tap
+    await user.open(f"/?player={stranger}")
+    assert "ph-other" in next(iter(user.find(marker="player-name").elements)).classes
+    user.find(kind=ui.button, marker="my-player-star").click()
+    with db.session_scope(mixed_db) as s:
+        assert db.get_added_players(s) == {stranger}
+    assert stranger in kit.ctx().mine
+
+
+async def test_search_lists_my_players_first(mixed_db, user: User):
+    await user.open("/leaderboard")
+    user.find(marker="search-button").click()
+    await user.should_see(marker="player-search", retries=30)
+    search = next(iter(user.find(marker="player-search").elements))
+    c = kit.ctx()
+    flags = [pid in c.mine for pid in search.options]
+    assert flags == sorted(flags, reverse=True) and not all(flags)
+    assert f"props.opt.value >= {flags.index(False)}" in search.slots["option"].template
 
 
 async def test_leaderboard_player_picker_and_hidden_player_note(filled_db, user: User):
@@ -451,13 +501,13 @@ async def test_more_players_page_says_who_will_be_read(filled_db, category_page,
     await user.open("/import?collect=1")
     await user.should_see("Collect more players")
     # imported a moment ago and 4 days is the default: nobody is left to check
-    await user.should_see("0 players to check")
+    await user.should_see("0 of your players to check")
     await user.should_see("imported in the last 4 days")
     days = next(iter(user.find(marker="collect-days").elements))
     days.value = 0
     days.handle_event_handlers = None
     user.find(marker="collect-days").trigger("change")
-    await user.should_see("1 player to check: you first")
+    await user.should_see("1 of your players to check: you first")
     what = next(iter(user.find(marker="collect-what").elements))
     assert any(str(v).startswith("Group: ") for v in what.options.values())
     what.value = next(k for k in what.options if k.startswith("group:"))

@@ -249,6 +249,22 @@ def set_json_setting(session: Session, key: str, value) -> None:
     set_setting(session, key, json.dumps(value))
 
 
+ADDED_PLAYERS_KEY = "my_players_added"
+
+
+def get_added_players(session: Session) -> set[int]:
+    """The players added to "my players" by hand (the star on their Dashboard); the ones you played with
+    are in it anyway (`metrics.my_players`)."""
+    value = get_json_setting(session, ADDED_PLAYERS_KEY, [])
+    return {int(x) for x in value if isinstance(x, int) or str(x).isdigit()} if isinstance(value, list) else set()
+
+
+def set_player_added(session: Session, player_id: int, added: bool) -> None:
+    ids = get_added_players(session)
+    ids = ids | {int(player_id)} if added else ids - {int(player_id)}
+    set_json_setting(session, ADDED_PLAYERS_KEY, sorted(ids))
+
+
 _GENDER_KEYS = {"c1": "gender_constant", "c2": "gender_constant_2", "c3": "gender_constant_3"}
 
 

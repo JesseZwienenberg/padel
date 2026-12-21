@@ -201,7 +201,12 @@ only an unreadable page blocks an import.
 
 The round icons at the top right (a menu button on a phone) lead to:
 
-- **Leaderboard**: every player in the database in one table, strongest rating first. Tap a column
+- **My players**: everyone who played a match with you, as partner or opponent, and anyone you add with
+  the star next to their name on their Dashboard (tap it again to remove them). Everyone else is shown in
+  grey all through the app, also in the player pickers and the search, which list your players first. The
+  Leaderboard shows only your players unless you switch "Only my players" off, and "Update my players"
+  (More players in the bookmark) only checks your players.
+- **Leaderboard**: your players (or, with "Only my players" off, everyone) in one table, strongest rating first. Tap a column
   header to sort on any stat (the first tap puts the best first, a second tap turns the order round),
   and use the column picker to add more. The small number before each name is the rank on the column
   you sorted on; equal values share a rank. The player picker highlights that player's row, and when

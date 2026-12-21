@@ -36,6 +36,8 @@ class Ctx:
     me_id: int | None
     formula_from: str
     groups: dict | None = None          # {group id: {"name", "members", "roster", ...}}, see db.load_groups
+    mine: frozenset = frozenset()       # my players: everyone who played with or against me, and the ones I added
+    added: frozenset = frozenset()      # of those, the ones I added myself
     win_k: float = 1.65                 # slope of the win-chance curve, see rating.win_chance
     wins_above: str = "win_chance"      # what 'wins above expected' is counted against
 
@@ -85,11 +87,13 @@ class Ctx:
         return ids.value_counts()
 
     def player_labels(self) -> dict[int, str]:
-        """{player_id: label}, most matches first; duplicate names get the member number."""
+        """{player_id: label}: my players first (`mine`), then the others, each most matches first;
+        duplicate names get the member number."""
         counts = self.match_counts()
         p = self.players.copy()
         p["n"] = p["player_id"].map(counts).fillna(0).astype(int)
-        p = p[p["n"] > 0].sort_values(["n", "name"], ascending=[False, True])
+        p["_other"] = ~p["player_id"].isin(self.mine) if self.me_id is not None else False
+        p = p[p["n"] > 0].sort_values(["_other", "n", "name"], ascending=[True, False, True])
         dup = p["name"].duplicated(keep=False)
         return {int(r.player_id): (f"{r.name} ({r.member_no})" if d else r.name)
                 for r, d in zip(p.itertuples(), dup)}
@@ -126,7 +130,10 @@ def ctx() -> Ctx:
                 "formula_from": db.get_formula_from_season(s),
                 "win_k": db.get_win_chance_k(s), "wins_above": db.get_wins_above_basis(s),
                 "groups": db.load_groups(s),
+                "added": frozenset(db.get_added_players(s)),
             }
+        _cache[url]["mine"] = frozenset(metrics.my_players(_cache[url]["raw"], _cache[url]["me_id"],
+                                                           _cache[url]["added"]))
         _roster_members(_cache[url])
     return Ctx(**_cache[url])
 
@@ -220,16 +227,16 @@ def player_url(player_id, page: str = "/") -> str:
 
 async def open_player_search() -> None:
     """The magnifying glass in the top bar: type part of a name, pick the player, and their dashboard
-    opens. Players with matches, most matches first (`Ctx.player_labels`)."""
+    opens. My players first, then the others (greyed), each most matches first (`Ctx.player_labels`)."""
     labels = ctx().player_labels()
     if not labels:
         ui.notify("No players yet: import a page first.")
         return
     with ui.dialog().props("position=top") as dialog, ui.card().classes("w-full").style(
             "max-width:520px;padding:14px"):
-        ui.select(labels, label="Find a player", with_input=True,
-                  on_change=lambda e: dialog.submit(e.value) if e.value is not None else None).props(
-            "outlined autofocus options-dense input-debounce=0").classes("w-full").mark("player-search")
+        grey_others(ui.select(labels, label="Find a player", with_input=True,
+                              on_change=lambda e: dialog.submit(e.value) if e.value is not None else None).props(
+            "outlined autofocus options-dense input-debounce=0").classes("w-full").mark("player-search"))
     pid = await dialog
     dialog.delete()
     if pid is not None:
@@ -282,9 +289,9 @@ def perspective_bar(c: Ctx, on_change: Callable[[], None], seasons: bool = True)
             on_change()
 
         with ui.row().classes("items-center gap-3 w-full").style("flex-wrap:wrap"):
-            ui.select(labels, value=pid, label="Player", with_input=True, on_change=set_player).props(
+            grey_others(ui.select(labels, value=pid, label="Player", with_input=True, on_change=set_player).props(
                 "outlined dense options-dense").style("flex:1 1 220px;max-width:380px").tooltip(
-                "Whose matches to analyse. Other players only show the matches that are in the database.")
+                "Whose matches to analyse. Other players only show the matches that are in the database."))
             opts = _season_order(c.table(pid)["season"].unique())
             if seasons and len(opts) > 1:
                 keep = [s for s in store.get("season_filter") or [] if s in opts]
@@ -555,18 +562,48 @@ PLAYER_LINKS = {"partner": "partner_id", "opponent": "opp_id", "opp1": "opp1_id"
                 "player": "player_id"}
 _LINK_CELL = """
     <q-td :props="props">
-      <a v-if="props.row['_id_%(col)s'] != null" class="ph-link" :href="'/?player=' + props.row['_id_%(col)s']"
-         >{{ props.value }}</a>
+      <a v-if="props.row['_id_%(col)s'] != null" :class="['ph-link', props.row['_who_%(col)s']]"
+         :href="'/?player=' + props.row['_id_%(col)s']">{{ props.value }}</a>
       <template v-else>{{ props.value }}</template>
     </q-td>"""
 _OPPONENTS_CELL = """
     <q-td :props="props">
       <template v-if="props.row._id_opp1 != null && props.row._id_opp2 != null">
-        <a class="ph-link" :href="'/?player=' + props.row._id_opp1">{{ props.row._n_opp1 }}</a> /
-        <a class="ph-link" :href="'/?player=' + props.row._id_opp2">{{ props.row._n_opp2 }}</a>
+        <a :class="['ph-link', props.row._who_opp1]" :href="'/?player=' + props.row._id_opp1">{{ props.row._n_opp1 }}</a> /
+        <a :class="['ph-link', props.row._who_opp2]" :href="'/?player=' + props.row._id_opp2">{{ props.row._n_opp2 }}</a>
       </template>
       <template v-else>{{ props.value }}</template>
     </q-td>"""
+
+
+def who(player_id) -> str:
+    """The class a player's name gets: 'ph-other' (grey, see the theme) for someone outside my players
+    (`Ctx.mine`), '' for one of them. Nothing is greyed while "me" is not chosen."""
+    if player_id is None or (isinstance(player_id, float) and math.isnan(player_id)):
+        return ""
+    c = ctx()
+    return "ph-other" if c.me_id is not None and int(player_id) not in c.mine else ""
+
+
+def grey_others(select: ui.select) -> ui.select:
+    """Grey the options of a player picker that are not my players. Its options are player ids; NiceGUI
+    numbers them in order, and `Ctx.player_labels` puts my players first, so usually one number says
+    where the others start."""
+    c = ctx()
+    if c.me_id is None:
+        return select
+    keys = list(select.options)
+    others = [i for i, pid in enumerate(keys) if pid not in c.mine]
+    if not others:
+        return select
+    test = (f"props.opt.value >= {others[0]}" if others == list(range(others[0], len(keys)))
+            else f"{others}.includes(props.opt.value)")
+    select.add_slot("option", """
+        <q-item v-bind="props.itemProps">
+          <q-item-section><q-item-label :class="%s ? 'ph-other' : ''">{{ props.opt.label }}</q-item-label>
+          </q-item-section>
+        </q-item>""" % test)
+    return select
 
 
 def _player_links(df: pd.DataFrame, cols: list[str], rows: list[dict]) -> dict[str, str]:
@@ -582,10 +619,11 @@ def _player_links(df: pd.DataFrame, cols: list[str], rows: list[dict]) -> dict[s
         if id_col and id_col in df.columns:
             for row, pid in zip(rows, ids(id_col)):
                 row[f"_id_{col}"] = pid
+                row[f"_who_{col}"] = who(pid)
             slots[f"body-cell-{col}"] = _LINK_CELL % {"col": col}
     if "opponents" in cols and {"opp1_id", "opp2_id", "opp1", "opp2"} <= set(df.columns):
         for row, a, b, na, nb in zip(rows, ids("opp1_id"), ids("opp2_id"), df["opp1"], df["opp2"]):
-            row.update(_id_opp1=a, _id_opp2=b, _n_opp1=na, _n_opp2=nb)
+            row.update(_id_opp1=a, _id_opp2=b, _n_opp1=na, _n_opp2=nb, _who_opp1=who(a), _who_opp2=who(b))
         slots["body-cell-opponents"] = _OPPONENTS_CELL
     return slots
 
@@ -673,11 +711,11 @@ def match_table(df: pd.DataFrame, columns: list[str], *, height: int | None = No
                 with ui.element("div").classes("ph-matchrow-names"):
                     ui.label("with").classes("ph-muted")
                     if has_ids and is_set(r["partner_id"]):
-                        ui.link(str(r["partner"]), player_url(r["partner_id"])).classes("ph-link")
+                        ui.link(str(r["partner"]), player_url(r["partner_id"])).classes("ph-link " + who(r["partner_id"]))
                         ui.label("vs").classes("ph-muted")
-                        ui.link(str(r["opp1"]), player_url(r["opp1_id"])).classes("ph-link")
+                        ui.link(str(r["opp1"]), player_url(r["opp1_id"])).classes("ph-link " + who(r["opp1_id"]))
                         ui.label("/").classes("ph-muted")
-                        ui.link(str(r["opp2"]), player_url(r["opp2_id"])).classes("ph-link")
+                        ui.link(str(r["opp2"]), player_url(r["opp2_id"])).classes("ph-link " + who(r["opp2_id"]))
                     else:
                         ui.label(f"{r['partner']} vs {r['opponents']}")
                 if extra:
@@ -725,6 +763,8 @@ def ranked_rows(df: pd.DataFrame, cols: list[str], fmts: dict[str, str | None], 
         row["_rank"] = None if pd.isna(r) else int(r)
         for key, col in (extra or {}).items():
             row[key] = _cell(df[col].iloc[i])
+        if "_id" in row:
+            row["_who"] = who(row["_id"])
         row["_sel"] = selected_id is not None and int(df[id_column].iloc[i]) == selected_id
         if row["_sel"]:
             pos = i
@@ -766,7 +806,7 @@ def ranked_table(df: pd.DataFrame, columns: list[str], *, sort: str, ascending: 
     t.add_slot(f"body-cell-{cols[0]}", """
         <q-td :props="props">
           <span class="ph-rank">{{ props.row._rank ?? '' }}</span><a v-if="props.row._id != null"
-            class="ph-link" :href="'/?player=' + props.row._id">{{ props.value }}</a><template v-else>{{ props.value }}</template>
+            :class="['ph-link', props.row._who]" :href="'/?player=' + props.row._id">{{ props.value }}</a><template v-else>{{ props.value }}</template>
           <span v-if="props.row._note" class="ph-rownote">{{ props.row._note }}</span>
           <q-icon v-if="props.row._pin" name="push_pin" size="14px" class="q-ml-xs ph-pin-icon"/>
         </q-td>""")

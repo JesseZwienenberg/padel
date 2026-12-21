@@ -56,8 +56,9 @@ def render() -> None:
 
             with theme.card(pad=12):
                 with ui.column().classes("w-full gap-2"):
-                    ui.select(labels, value=s["pid"], label=title, with_input=True, clearable=True,
-                              on_change=set_player).props("outlined dense options-dense").classes("w-full")
+                    kit.grey_others(ui.select(labels, value=s["pid"], label=title, with_input=True, clearable=True,
+                                              on_change=set_player).props("outlined dense options-dense").classes(
+                        "w-full"))
                     with ui.row().classes("items-center gap-2 w-full no-wrap"):
                         ui.number("Rating", value=s["rating"], min=1.0, max=9.5, step=0.05, format="%.4f",
                                   on_change=set_value("rating")).props("outlined dense").classes("grow").tooltip(
