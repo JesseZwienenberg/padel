@@ -225,18 +225,48 @@ def test_owner_without_member_number_is_known_by_profile_id(history_page, db_url
         assert importer.import_page(s, copy.deepcopy(history_page), "olaf.html").n_new == 0
 
 
-def test_player_known_by_name_only_keeps_that_identity(history_page, db_url):
-    """A player stored by name alone (an old Rating page without their member number) has stored matches
-    keyed by name: they stay keyed so, and the page's profile id is not given to them."""
+def test_player_known_by_name_only_gets_the_profile_id(history_page, db_url):
+    """A player stored by name alone (an old Rating page without their member number) gets the profile id
+    the page shows, and their stored matches move with them: nothing is added twice."""
     with db.session_scope(db_url) as s:
         s.add(db.Player(name="Olaf Goudvink"))
     with db.session_scope(db_url) as s:
         importer.import_page(s, copy.deepcopy(history_page), "olaf.html")
         olaf = s.execute(select(db.Player).where(db.Player.name == "Olaf Goudvink")).scalar_one()
-        assert olaf.profile_id is None
-        assert all("name:olaf goudvink" in k for k in s.execute(select(db.Match.dedupe_key)).scalars())
+        assert olaf.profile_id == OLAF
+        assert all(f"pid:{OLAF}" in k for k in s.execute(select(db.Match.dedupe_key)).scalars())
     with db.session_scope(db_url) as s:
         assert importer.import_page(s, copy.deepcopy(history_page), "olaf.html").n_new == 0
+
+
+def test_profile_ids_filled_in_by_a_later_import(history_page, db_url):
+    """As on 20 December: a bookmark file whose players came without profile ids stored them by name.
+    The same page with the ids, imported later, gives every one of them their id and moves their matches;
+    the preview counts nothing new and the import adds nothing."""
+    bare = copy.deepcopy(history_page)
+    for m in bare.matches:
+        for p in m.players:
+            if p.profile_id != OLAF:
+                p.profile_id = p.href = None
+    with db.session_scope(db_url) as s:
+        importer.import_page(s, bare, "bookmark.html")
+        n_players, n_matches = s.query(db.Player).count(), s.query(db.Match).count()
+        by_name = s.query(db.Player).filter(db.Player.profile_id.is_(None), db.Player.member_no.is_(None)).count()
+        assert by_name >= 10
+    with db.session_scope(db_url) as s:
+        assert importer.count_new(s, copy.deepcopy(history_page)) == (0, len(history_page.matches))
+    with db.session_scope(db_url) as s:
+        assert importer.import_page(s, copy.deepcopy(history_page), "again.html").n_new == 0
+    with db.session_scope(db_url) as s:
+        assert (s.query(db.Player).count(), s.query(db.Match).count()) == (n_players, n_matches)
+        on_page = {p.name for m in history_page.matches for p in m.players if p.profile_id}
+        rows = s.execute(select(db.Player).where(db.Player.name.in_(on_page))).scalars().all()
+        assert rows and all(r.profile_id for r in rows)
+        assert not any("name:" + n.lower() in k for k in s.execute(select(db.Match.dedupe_key)).scalars()
+                       for n in on_page)
+    with db.session_scope(db_url) as s:
+        assert importer.import_page(s, copy.deepcopy(history_page), "third.html").n_new == 0
+
 
 
 def test_two_players_of_one_name_stay_two(history_page, db_url):

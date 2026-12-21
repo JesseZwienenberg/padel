@@ -65,11 +65,15 @@ class ParsedPlayer:
     rating: float | None = None
     href: str | None = None
     profile_id: str | None = None         # KNLTB profile id (profiel.knltb.nl/profiel/<id>), match history only
+    stored_key: str | None = None         # set by importer.resolve_players: the key their stored matches use
 
     @property
     def key(self) -> str:
         """Who this is in a match's de-duplication key: the member number, else the KNLTB profile id
-        (the match history page shows no member numbers), else the name."""
+        (the match history page shows no member numbers), else the name. A stored player known by name
+        only keeps that key (`stored_key`) until the import gives them the page's profile id."""
+        if self.stored_key:
+            return self.stored_key
         if self.member_no:
             return self.member_no
         return f"pid:{self.profile_id}" if self.profile_id else "name:" + self.name.lower()
