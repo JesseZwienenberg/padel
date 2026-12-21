@@ -229,6 +229,26 @@ loader in `db.py` → use it.
   `main h3` in a `div.rounded-xl` card, `button[aria-label="Next Page"|"First Page"]`, season buttons
   in `main li` (the chosen one `.bg-white`; hidden on a phone, but there), "N gespeeld" in a `main dd`.
   An empty list means "still loading", except for a season without matches (`settled`).
+- **More players in one run** ("More players" in the browser script). The script opens `/import?collect=1`
+  (`import_data._collect`), where Jesse chooses "update my players" or a group and the days setting; the page
+  posts the job to the KNLTB tab that opened it (`window.opener.postMessage`, to profiel.knltb.nl only) and
+  closes. The job is made by `metrics.collect_entries` → `update_job` / `group_job`: per player the profile id
+  ("" = you), `last` (newest match on their own imported pages), `seasons` ({season: "done" | "part"}) and
+  `newest`. The script opens each player's match history in a same-origin iframe (checked on the real site:
+  it loads and can be read) and reads: a season the app does not have, or has "part" of, in full; the newest
+  "done" season from the top until a page has a match more than 14 days older than `last`
+  (`data-partial="1"`); older "done" seasons not at all. "Stop" (and a page that fails) drops the season in
+  progress: **a season is in the file whole, or down to the cut-off, or not at all**, otherwise a later
+  update would stop above the gap. Group players without a link (`find`) are matched by name to the links on
+  every page read; players imported in the last days (`recent`) are only read when that brings nothing new.
+  The file has one `<section>` per player and season with its own `data-url` (`parser.parse_file`), and a
+  `padel-app-note` meta the Import page shows (`parser.export_note`). `padelAppOptions.job` starts a job
+  without the app (console, tests).
+- **A partly read season** (`ParsedPage.partial`) is no "short page": the match count is info, no "Import
+  anyway". Its matches continue the stored list order of the season (`importer._order_shift`); never store
+  its places from 0. More than `MANY_FILES` seasons in one upload: the checks are made in a worker thread
+  and kept with the file (`_check`), a line sums them up, and a preview's details are only built when it is
+  opened.
 - **The Dashboard is not the match history.** profiel.knltb.nl opens on `/dashboard`, which shows only the
   latest three matches and links to the full list ("Alle wedstrijden": `/wedstrijdgeschiedenis?sport=Padel`;
   another player's is `/profiel/<id>/wedstrijdgeschiedenis`). Started anywhere else, the script offers a
