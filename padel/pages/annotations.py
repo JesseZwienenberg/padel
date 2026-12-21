@@ -144,7 +144,7 @@ def _genders(c: kit.Ctx, state: dict) -> None:
                              + f" · {_gender_status(r)}").classes("text-xs ph-muted")
                 ui.toggle(["M", "F"], value=r.gender if r.gender in ("M", "F") else None, clearable=True,
                           on_change=lambda e, i=int(r.player_id): save_gender(i, e.value)).props(
-                    "unelevated rounded dense" + ("" if r.gender_source == "manual" else " outline"))
+                    "unelevated rounded" + ("" if r.gender_source == "manual" else " outline")).classes("ph-tap")
 
     def save_gender(player_id: int, value) -> None:
         with db.session_scope() as s:

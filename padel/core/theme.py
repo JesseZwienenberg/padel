@@ -91,6 +91,8 @@ html, body {{ background:{BG}; color:var(--ph-ink);
 
 /* controls */
 .q-btn {{ text-transform:none; }}
+/* a toggle of single letters (M / F): each big enough to tap without hitting the other */
+.ph-tap .q-btn {{ min-width:48px; min-height:40px; }}
 .q-field--outlined .q-field__control {{ border-radius:14px; }}
 .q-dialog .q-card, .q-menu {{ background:#171226 !important; color:var(--ph-ink);
   border:1px solid var(--ph-line); border-radius:18px; }}
