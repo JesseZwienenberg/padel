@@ -23,16 +23,26 @@ def formula_applies(season: str | None, formula_from: str | None) -> bool:
 
 # ------------------------------------------------------------------ de-duplication
 
-def dedupe_key(m: ParsedMatch) -> str:
-    """(date, sorted player ids per team, score), independent of whose page it came from."""
-    t1 = tuple(sorted(p.key for p in m.team1))
-    t2 = tuple(sorted(p.key for p in m.team2))
-    sets = list(m.sets)
+def match_key(date, team1: list[str], team2: list[str], sets) -> str:
+    """(date, sorted player keys per team, score), independent of whose page it came from."""
+    t1, t2 = tuple(sorted(team1)), tuple(sorted(team2))
+    sets = [tuple(x) for x in sets or []]
     if t2 < t1:
         t1, t2 = t2, t1
         sets = [(b, a) for a, b in sets]
     score = " ".join(f"{a}-{b}" for a, b in sets) or "wo"
-    return f"{m.date.isoformat()}|{'+'.join(t1)}|{'+'.join(t2)}|{score}"
+    return f"{date.isoformat()}|{'+'.join(t1)}|{'+'.join(t2)}|{score}"
+
+
+def dedupe_key(m: ParsedMatch) -> str:
+    return match_key(m.date, [p.key for p in m.team1], [p.key for p in m.team2], m.sets)
+
+
+def stored_key(p: db.Player) -> str:
+    """A stored player in a match's de-duplication key, by the same rule as `ParsedPlayer.key`."""
+    if p.member_no:
+        return p.member_no
+    return f"pid:{p.profile_id}" if p.profile_id else "name:" + p.name.lower()
 
 
 def winner_change(m: ParsedMatch) -> float | None:
@@ -597,3 +607,155 @@ def import_category(session: Session, page: CategoryPage) -> int:
             for t, e in enumerate(page.entries, start=1) for i, p in enumerate(e.players, start=1)]
     db.set_group_roster(session, gid, rows, page.starts_on)
     return gid
+
+
+# ------------------------------------------------------------------ players stored twice
+
+SLOTS = ("team1_p1", "team1_p2", "team2_p1", "team2_p2")
+
+
+def _slots_of(session: Session) -> dict[int, set[int]]:
+    out: dict[int, set[int]] = {}
+    for m in session.execute(select(db.Match)).scalars():
+        for slot in SLOTS:
+            out.setdefault(getattr(m, slot), set()).add(m.id)
+    return out
+
+
+def find_doubles(session: Session) -> list[dict]:
+    """Players stored twice: a player known by name only (no member number, no profile id) next to
+    exactly one player of the same name who has one of those, and the two never in one match. Imports
+    before December 2026 made such copies (a bookmark file's players came without their profile id, and
+    your own page's owner was split from you). Two players with an id, or two by name only, are left
+    alone: that may be two people.
+
+    Each: {"keep", "drop" (player ids), "name", "kept_by" ('member number' / 'KNLTB profile'),
+    "keep_matches", "drop_matches", "copies": of the copy's matches, how many are also stored under the
+    kept player (they become one), "pages": imports filed under the copy}.
+    """
+    rows = session.execute(select(db.Player)).scalars().all()
+    by_name: dict[str, list[db.Player]] = {}
+    for r in rows:
+        by_name.setdefault(_norm_name(r.name), []).append(r)
+    slots = _slots_of(session)
+    matches = session.execute(select(db.Match)).scalars().all()
+    by_id, keys = {m.id: m for m in matches}, {m.dedupe_key: m for m in matches}
+    people = {r.id: r for r in rows}
+    out = []
+    for group in by_name.values():
+        known = [r for r in group if r.member_no or r.profile_id]
+        bare = [r for r in group if not r.member_no and not r.profile_id]
+        if len(known) != 1 or not bare:
+            continue
+        keep = known[0]
+        for drop in bare:
+            if slots.get(drop.id, set()) & slots.get(keep.id, set()):
+                continue                                    # both in one match: two people
+            copies = 0
+            for m in (by_id[i] for i in slots.get(drop.id, ())):
+                ids = [keep.id if getattr(m, slot) == drop.id else getattr(m, slot) for slot in SLOTS]
+                k = match_key(m.date, [stored_key(people[i]) for i in ids[:2]],
+                              [stored_key(people[i]) for i in ids[2:]], m.sets)
+                copies += k in keys and keys[k].id != m.id
+            out.append({"keep": keep.id, "drop": drop.id, "name": keep.name,
+                        "kept_by": "member number" if keep.member_no else "KNLTB profile",
+                        "keep_matches": len(slots.get(keep.id, ())), "drop_matches": len(slots.get(drop.id, ())),
+                        "copies": copies,
+                        "pages": session.query(db.Import).filter_by(owner_player_id=drop.id).count()})
+    return sorted(out, key=lambda d: _norm_name(d["name"]))
+
+
+def _move_order(session: Session, po: db.PlayerMatchOrder, player_id: int, match_id: int) -> None:
+    """A player's page order of a match, onto another player or match (the one moved wins)."""
+    there = session.get(db.PlayerMatchOrder, (player_id, match_id))
+    if there is None:
+        session.add(db.PlayerMatchOrder(player_id=player_id, match_id=match_id, source_order=po.source_order))
+    elif (there.player_id, there.match_id) != (po.player_id, po.match_id):
+        there.source_order = po.source_order
+    if (po.player_id, po.match_id) != (player_id, match_id):
+        session.delete(po)
+
+
+def _move_note(session: Session, a: db.MatchAnnotation, player_id: int, match_id: int) -> None:
+    """A note (side, note, exclusion) onto another player or match, unless one is there already."""
+    if (a.player_id, a.match_id) == (player_id, match_id):
+        return
+    if session.get(db.MatchAnnotation, (match_id, player_id)) is None:
+        session.add(db.MatchAnnotation(match_id=match_id, player_id=player_id, side=a.side, note=a.note,
+                                       exclude=a.exclude))
+    session.delete(a)
+
+
+def _fold_match(session: Session, copy: db.Match, original: db.Match) -> None:
+    """`copy` is `original` stored a second time: its page orders and notes go to the original, which
+    also gets the ratings, change and retirement it lacks. Then the copy goes."""
+    for po in session.execute(select(db.PlayerMatchOrder).where(db.PlayerMatchOrder.match_id == copy.id)).scalars().all():
+        _move_order(session, po, po.player_id, original.id)
+    for a in session.execute(select(db.MatchAnnotation).where(db.MatchAnnotation.match_id == copy.id)).scalars().all():
+        _move_note(session, a, a.player_id, original.id)
+    ratings = {getattr(copy, slot): getattr(copy, f"{slot}_rating") for slot in SLOTS}
+    for slot in SLOTS:
+        if getattr(original, f"{slot}_rating") is None and ratings.get(getattr(original, slot)) is not None:
+            setattr(original, f"{slot}_rating", ratings[getattr(original, slot)])
+    if original.reported_change is None:
+        original.reported_change = copy.reported_change
+    if original.retired is None:
+        original.retired = copy.retired
+    session.flush()
+    session.delete(copy)
+    session.flush()
+
+
+def merge_players(session: Session, keep_id: int, drop_id: int) -> dict:
+    """Merge the copy `drop_id` into `keep_id` (a pair from `find_doubles`): the copy's matches, page
+    orders, seasons, imports, notes and group places go to the kept player; a match that is then the same
+    as a stored one (same date, players and score) becomes one. Returns {"matches", "folded"}."""
+    keep, drop = session.get(db.Player, keep_id), session.get(db.Player, drop_id)
+    if keep is None or drop is None or keep.id == drop.id:
+        raise ValueError("Pick two different stored players.")
+    session.flush()
+    theirs = session.execute(select(db.Match).where(or_(*(getattr(db.Match, slot) == drop.id for slot in SLOTS)))
+                             ).scalars().all()
+    if any(keep.id in [getattr(m, slot) for slot in SLOTS] for m in theirs):
+        raise ValueError(f"{keep.name} and the copy play in one match: they are two people.")
+    moved = folded = 0
+    for m in theirs:
+        for slot in SLOTS:
+            if getattr(m, slot) == drop.id:
+                setattr(m, slot, keep.id)
+        rows = [session.get(db.Player, getattr(m, slot)) for slot in SLOTS]
+        key = match_key(m.date, [stored_key(r) for r in rows[:2]], [stored_key(r) for r in rows[2:]], m.sets)
+        original = session.execute(select(db.Match).where(db.Match.dedupe_key == key, db.Match.id != m.id)
+                                   ).scalar_one_or_none()
+        if original is None:
+            m.dedupe_key = key
+            moved += 1
+        else:
+            _fold_match(session, m, original)
+            folded += 1
+    session.flush()
+    for po in session.execute(select(db.PlayerMatchOrder).where(db.PlayerMatchOrder.player_id == drop.id)).scalars().all():
+        _move_order(session, po, keep.id, po.match_id)
+    for a in session.execute(select(db.MatchAnnotation).where(db.MatchAnnotation.player_id == drop.id)).scalars().all():
+        _move_note(session, a, keep.id, a.match_id)
+    for ps in session.execute(select(db.PlayerSeason).where(db.PlayerSeason.player_id == drop.id)).scalars().all():
+        there = session.execute(select(db.PlayerSeason).where(db.PlayerSeason.player_id == keep.id,
+                                                              db.PlayerSeason.season == ps.season)).scalar_one_or_none()
+        if there is None:
+            ps.player_id = keep.id
+        else:           # the copy's season came from the later import
+            for col in ("snapshot_guid", "start_rating", "end_rating", "n_matches", "level", "next_level"):
+                setattr(there, col, getattr(ps, col))
+            session.delete(ps)
+    for imp in session.execute(select(db.Import).where(db.Import.owner_player_id == drop.id)).scalars():
+        imp.owner_player_id = keep.id
+    for gm in session.execute(select(db.GroupMember).where(db.GroupMember.player_id == drop.id)).scalars().all():
+        if session.get(db.GroupMember, (gm.group_id, keep.id)) is None:
+            session.add(db.GroupMember(group_id=gm.group_id, player_id=keep.id))
+        session.delete(gm)
+    if db.get_me_id(session) == drop.id:
+        db.set_setting(session, "me_player_id", keep.id)
+    session.flush()
+    session.delete(drop)
+    session.flush()
+    return {"matches": moved, "folded": folded}
