@@ -239,6 +239,13 @@ loader in `db.py` → use it.
   in one group (name = owner's), because `count_new` (the preview) runs first and gives some of them a
   member number; split, the owner became a second player of your name. A parsed player without a
   profile id may still be a stored player that has one (found by name).
+- **Players stored twice** by imports before those fixes (a name-only copy next to the same player with a
+  member number or profile id) are listed on the Import page (`importer.find_doubles`) and merged when
+  Jesse taps Merge (`importer.merge_players`): the copy's matches, page order, seasons, imports, notes and
+  group places move to the kept player, a match that then has the key of a stored one is folded into it
+  (`_fold_match`), and the copy is deleted. Never merged on its own (no migration): two name-only players,
+  two with ids, or a pair that plays in one match may be two people. `importer.match_key` / `stored_key`
+  build a key from stored rows by the same rule as `dedupe_key` / `ParsedPlayer.key`.
 - **A group's roster is matched to players on load, by name.** `group_roster` holds the registered
   players of a saved tournament category page (`parser.parse_category_page`, `importer.import_category`);
   the page has no member numbers and most of those players are not in `players` yet. `kit.ctx()` adds

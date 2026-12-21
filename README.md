@@ -154,7 +154,9 @@ newest match waits for a later page. A match the site has not rated yet is impor
 completed by a later page. That page also shows no
 member numbers: its players are matched to the stored ones by their KNLTB profile (remembered after
 the first import) and name, so matches already imported from old pages are recognised. A player without
-a member number is told apart by their KNLTB profile, so two people of one name stay two. The link in
+a member number is told apart by their KNLTB profile, so two people of one name stay two. Players that
+earlier imports stored twice (once by name only) are listed on the Import page with a Merge button: check
+the names, untick any that are really two people, and merge. The link in
 the overview opens the match history page for players whose profile is known, else the old Rating tab.
 
 Special cases the preview handles:

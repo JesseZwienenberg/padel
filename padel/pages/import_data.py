@@ -112,6 +112,7 @@ def render() -> None:
 
         @ui.refreshable
         def overview() -> None:
+            _doubles(overview.refresh)
             _overview(kit.ctx())
 
         with top:               # matches sent by the bookmark go first: on a phone that is all you came for
@@ -300,6 +301,62 @@ def _page_links(t):
         <q-td :props="props"><a v-if="props.value" class="ph-link" :href="props.value" target="_blank"
           rel="noopener noreferrer">match history ↗</a></q-td>""")
     return t
+
+
+def _doubles(redraw) -> None:
+    """Players stored twice by earlier imports (`importer.find_doubles`), to merge after a look."""
+    with db.session_scope() as s:
+        pairs = importer.find_doubles(s)
+    if not pairs:
+        return
+    n = len(pairs)
+    theme.heading("Players stored twice",
+                  "Made by imports before 21 December 2026, which did not always recognise a player: players "
+                  "sent by the bookmark came without their KNLTB profile, and your own page made a second you.")
+    theme.note(f"{n} player{'s are' if n != 1 else ' is'} stored twice: once with a member number or KNLTB "
+               "profile, and once by name only. Merging moves everything of the copy (matches, seasons, imported "
+               "pages, notes) to the first one, and a match stored under both becomes one. Untick a name that "
+               "is really two different people.", "warning")
+    chosen = {p["drop"]: True for p in pairs}
+    with ui.column().classes("w-full gap-2"):
+        for p in pairs:
+            m = p["drop_matches"]
+            parts = [f"{m} match{'es' if m != 1 else ''} under the copy"]
+            if p["copies"]:
+                parts.append(f"{p['copies']} of them stored twice")
+            if p["pages"]:
+                parts.append(f"{p['pages']} imported page{'s' if p['pages'] != 1 else ''} filed under it")
+            ui.checkbox(f"{p['name']} · {', '.join(parts)} · kept: the one with the {p['kept_by']} "
+                        f"({p['keep_matches']} matches)", value=True,
+                        on_change=lambda e, d=p["drop"]: chosen.__setitem__(d, bool(e.value))).classes("text-sm")
+
+    async def merge() -> None:
+        todo = [(p["keep"], p["drop"]) for p in pairs if chosen[p["drop"]]]
+        if not todo:
+            ui.notify("Nothing ticked.")
+            return
+
+        def merge_all() -> dict:
+            totals = {"matches": 0, "folded": 0}
+            with db.session_scope() as s:
+                for keep, drop in todo:
+                    for k, v in importer.merge_players(s, keep, drop).items():
+                        totals[k] += v
+            return totals
+        try:
+            totals = await run.io_bound(merge_all)
+        except ValueError as err:
+            ui.notify(f"Nothing merged: {err}", type="negative", multi_line=True)
+            return
+        kit.refresh()
+        f = totals["folded"]
+        ui.notify(f"Merged {len(todo)} player{'s' if len(todo) != 1 else ''}"
+                  + (f"; {f} match{'es' if f != 1 else ''} stored twice {'are' if f != 1 else 'is'} now one." if f else "."),
+                  type="positive", multi_line=True)
+        redraw()
+
+    ui.button("Merge the ticked players", icon="call_merge", on_click=merge).props(
+        "unelevated rounded").mark("merge-doubles")
 
 
 def _overview(c: kit.Ctx) -> None:

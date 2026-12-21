@@ -397,3 +397,22 @@ async def test_leaderboard_builds_many_players_in_the_background(filled_db, user
     monkeypatch.setattr(leaderboard, "SLOW_BUILD_PLAYERS", 0)
     await user.open("/leaderboard")
     await user.should_see("2 of 100 players · at least 10 matches", retries=100)
+
+
+async def test_players_stored_twice_are_merged_on_the_import_page(filled_db, user: User):
+    with db.session_scope(filled_db) as s:
+        you = s.get(db.Player, db.get_me_id(s))
+        name, second = you.name, db.Player(name=you.name)
+        s.add(second)
+        s.flush()
+        s.add(db.Import(filename="own.html", imported_at=db.utcnow(), owner_player_id=second.id,
+                        season="2026 - 2027", n_matches=0, n_new=0))
+    kit.refresh()
+    await user.open("/import")
+    await user.should_see("Players stored twice")
+    await user.should_see(f"{name} · 0 matches under the copy")
+    user.find(marker="merge-doubles").click()
+    await user.should_see("Merged 1 player", retries=30)
+    await user.should_not_see("Players stored twice", retries=30)
+    with db.session_scope(filled_db) as s:
+        assert s.query(db.Player).filter(db.Player.name == name).count() == 1
