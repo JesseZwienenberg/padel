@@ -289,13 +289,13 @@ NAV: list[tuple[str, list[tuple[str, str, str, str]]]] = [
 def page_shell(title: str, *, subtitle: str = "", active: str = ""):
     with ui.element("div").classes("ph-page"):
         with ui.element("div").classes("ph-top"):
-            with ui.row().classes("items-center gap-2 no-wrap"):
+            with ui.row().classes("items-center gap-3 no-wrap").style("cursor:pointer").on(
+                    "click", lambda: ui.navigate.to("/")):
+                ui.element("div").classes("ph-ball")
+                ui.label("Padel").classes("ph-display text-xl")
+            with ui.row().classes("items-center gap-2 no-wrap"):     # the way back to the hub: far right
+                _nav(active)
                 hub_button()
-                with ui.row().classes("items-center gap-3 no-wrap").style("cursor:pointer").on(
-                        "click", lambda: ui.navigate.to("/")):
-                    ui.element("div").classes("ph-ball")
-                    ui.label("Padel").classes("ph-display text-xl")
-            _nav(active)
         with ui.element("div").classes("ph-content"):
             with ui.column().classes("w-full gap-4"):
                 with ui.column().classes("gap-0").style("margin-bottom:2px"):
