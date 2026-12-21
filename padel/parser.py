@@ -1059,6 +1059,33 @@ class CategoryEntry:
 
 
 @dataclass
+class PlayedMatch:
+    """A padel match on a registered player's MijnKNLTB profile, as seen from that player. No ratings
+    (only the player's own Rating tab has them): it only says with and against whom they played when,
+    so that they can be found in the database or on profiel.knltb.nl (see metrics.match_roster)."""
+    date: date
+    partner: list[str] = field(default_factory=list)       # one name (none in a singles match)
+    opponents: list[str] = field(default_factory=list)
+    members: list[str] = field(default_factory=list)       # the member numbers in the H2H link, any order
+    league: bool = False
+
+    def to_json(self) -> dict:
+        return {"d": self.date.isoformat(), "p": self.partner, "o": self.opponents, "m": self.members,
+                "l": int(self.league)}
+
+
+@dataclass
+class PlayedHistory:
+    """What the browser script read of one registered player on MijnKNLTB: their profile's tournament
+    and league matches (newest years only). `member_no`: the number in (nearly) every match's H2H link."""
+    url: str                                # their page in the tournament (the roster's link)
+    name: str = ""
+    profile_guid: str | None = None         # mijnknltb.toernooi.nl/player-profile/<guid>
+    member_no: str | None = None
+    matches: list[PlayedMatch] = field(default_factory=list)
+
+
+@dataclass
 class CategoryPage:
     tournament: str = ""
     category: str = ""
@@ -1066,6 +1093,8 @@ class CategoryPage:
     ends_on: date | None = None
     entries: list[CategoryEntry] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    # from the browser script's file: per registered player (`player_key` of their link) what they played
+    played: dict[str, PlayedHistory] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -1096,8 +1125,23 @@ def is_category_page(html: str | bytes) -> bool:
 
 
 def parse_category_page(html: str | bytes) -> CategoryPage:
-    """The registered teams of one tournament category. Never raises: problems are in `errors`."""
+    """The registered teams of one tournament category. Never raises: problems are in `errors`.
+
+    A file from the browser script (run on the category page) holds the page in `<section
+    class="padel-app-category">` and, per registered player, the padel matches on their MijnKNLTB
+    profile in a `<section class="padel-app-played">`: those go into `played`."""
     soup = _soup(html)
+    root = soup.select_one("section.padel-app-category") or soup
+    title = _clean(soup.title.get_text(" ")) if soup.title else ""
+    page = _parse_category(root, title)
+    for sec in soup.select("section.padel-app-played"):
+        history = parse_played(sec)
+        if history is not None:
+            page.played[player_key(history.url)] = history
+    return page
+
+
+def _parse_category(soup: Tag, title_text: str) -> CategoryPage:
     page = CategoryPage()
     title = soup.select_one("h2.media__title")
     page.tournament = _clean(title.get("title") or title.get_text(" ")) if title else ""
@@ -1119,8 +1163,8 @@ def parse_category_page(html: str | bytes) -> CategoryPage:
     # the category name is the heading above the tables ("Padel HD5")
     heading = table.find_previous("h3")
     page.category = re.sub(r"^padel\s+", "", _clean(heading.get_text(" ")), flags=re.I) if heading else ""
-    if not page.category and soup.title:
-        page.category = _clean(soup.title.get_text(" ")).rsplit(" - ", 1)[-1]
+    if not page.category and title_text:
+        page.category = title_text.rsplit(" - ", 1)[-1]
 
     heads = [_clean(th.get_text(" ")).lower() for th in table.select("thead th, thead td")]
     col = {name: heads.index(name) for name in ("speler", "club", "rating", "plaatsing") if name in heads}
@@ -1154,3 +1198,78 @@ def parse_category_page(html: str | bytes) -> CategoryPage:
     if not page.entries:
         page.errors.append("The 'Inschrijvingen' table is empty: nobody has registered yet.")
     return page
+
+
+_TOURNAMENT_PLAYER_RE = re.compile(rf"/tournament/({_GUID})/player/(\d+)", re.I)
+
+
+def player_key(url: str | None) -> str:
+    """One key for a player's page in a tournament, however the link is written: a saved page has
+    `sport/player.aspx?id=<tournament>&player=<n>` (relative on the live page, absolute when saved), which
+    the site sends on to `/tournament/<tournament>/player/<n>`. '' for anything else."""
+    if not url:
+        return ""
+    u = urlparse(url.strip())
+    m = _TOURNAMENT_PLAYER_RE.search(u.path)
+    if m:
+        return f"{m.group(1).lower()}:{m.group(2)}"
+    if u.path.lower().endswith("player.aspx"):
+        qs = {k.lower(): v[0] for k, v in parse_qs(u.query).items() if v}
+        if re.fullmatch(_GUID, qs.get("id", "")) and qs.get("player", "").isdigit():
+            return f"{qs['id'].lower()}:{qs['player']}"
+    return ""
+
+
+_PLAYER_PROFILE_RE = re.compile(rf"/player-profile/({_GUID})", re.I)
+PLAYED_MAX = 200        # matches kept per player: the newest (two years of a busy player)
+
+
+def parse_played(sec: Tag) -> PlayedHistory | None:
+    """One `<section class="padel-app-played">` of the browser script's file: the padel matches on a
+    registered player's MijnKNLTB profile. The script only puts padel matches in (`data-sport`); doubles
+    with a date and a result are kept. Who the player is in each match: their name, else (a name written
+    otherwise) the one member number that is in every match. None without a usable link."""
+    url = sec.get("data-player") or ""
+    if not player_key(url):
+        return None
+    name = _clean(sec.get("data-name"))
+    m = _PLAYER_PROFILE_RE.search(sec.get("data-profile") or "")
+    history = PlayedHistory(url=url, name=name, profile_guid=m.group(1).lower() if m else None)
+    parsed = []
+    for tag in sec.select("div.match"):
+        pm = parse_match(tag)
+        if len(pm.team1) != 2 or len(pm.team2) != 2 or pm.date is None or pm.walkover or no_result_yet(pm):
+            continue
+        parsed.append(pm)
+    counts: dict[str, int] = {}
+    for pm in parsed:
+        for no in {p.member_no for p in pm.players if p.member_no}:
+            counts[no] = counts.get(no, 0) + 1
+    with_ids = sum(1 for pm in parsed if any(p.member_no for p in pm.players))
+    top = sorted(counts.items(), key=lambda kv: -kv[1])
+    # in (nearly) every match, and the only one: a fixed partner is in every match too, then it is unclear
+    if top and with_ids and top[0][1] >= max(1, 0.8 * with_ids) and (len(top) == 1 or top[1][1] < top[0][1]):
+        history.member_no = top[0][0]
+    key = name.lower()
+    seen = set()
+    for pm in parsed:
+        side = next((t for t in (pm.team1, pm.team2) if any(p.name.lower() == key for p in t)), None)
+        if side is None and history.member_no:     # (the H2H link mostly lists the players in row order)
+            side = next((t for t in (pm.team1, pm.team2)
+                         if any(p.member_no == history.member_no for p in t)), None)
+        if side is None:
+            continue
+        me = next((p for p in side if p.name.lower() == key), None) or next(
+            (p for p in side if p.member_no and p.member_no == history.member_no), side[0])
+        other = pm.team2 if side is pm.team1 else pm.team1
+        pm_out = PlayedMatch(date=pm.date, partner=[p.name for p in side if p is not me],
+                             opponents=[p.name for p in other],
+                             members=sorted({p.member_no for p in pm.players if p.member_no}),
+                             league=pm.event_type == "league")
+        k = (pm_out.date, tuple(sorted(pm_out.partner + pm_out.opponents)))
+        if k not in seen:
+            seen.add(k)
+            history.matches.append(pm_out)
+    history.matches.sort(key=lambda x: x.date, reverse=True)
+    del history.matches[PLAYED_MAX:]
+    return history

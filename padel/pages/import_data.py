@@ -298,9 +298,11 @@ def _collect(c: kit.Ctx) -> None:
                 ids, c.seasons, c.imports, c.raw, c.orders, c.players, c.me_id, state["days"]),
                 c.mine if c.me_id is not None else None)
         g = groups[int(state["what"].split(":")[1])]
-        unknown = [r["name"] for r, pid in zip(g["roster"], g.get("roster_ids") or []) if pid is None]
+        ids = g.get("roster_ids") or []
+        unknown = [r["name"] for r, pid in zip(g["roster"], ids) if pid is None]
+        via = metrics.roster_bridges(g["roster"], ids, c.players) if g["roster"] else []
         return metrics.group_job(g["name"], metrics.collect_entries(
-            g["members"], c.seasons, c.imports, c.raw, c.orders, c.players, c.me_id, state["days"]), unknown)
+            g["members"], c.seasons, c.imports, c.raw, c.orders, c.players, c.me_id, state["days"]), unknown, via)
 
     def text(j: dict) -> str:
         n, skipped, days = len(j["players"]), j["skipped"], state["days"]
@@ -317,17 +319,20 @@ def _collect(c: kit.Ctx) -> None:
         return (f"{n} player{'s' if n != 1 else ''} of this group to read."
                 + (f" {skipped['recent']} {last}: only read when others cannot be found." if skipped["recent"] else "")
                 + (f" {skipped['no_link']} without a link to their profile yet: read as soon as they turn up as "
-                   "partner or opponent on a page that is read. When nobody else is left, their partners and "
-                   "opponents are looked at too, to find them (only to find links: their matches are not "
-                   "imported)." if skipped["no_link"] else ""))
+                   "partner or opponent on a page that is read."
+                   + (f" For {skipped['via']} of them the app knows people they played (from the tournament "
+                      "page read with the bookmark): those are looked at first, only down to the day they met."
+                      if skipped.get("via") else "")
+                   + " When nobody else is left, their partners and opponents are looked at too, to find them "
+                   "(only to find links: their matches are not imported)." if skipped["no_link"] else ""))
 
     async def start() -> None:
         j = job()
         kit.save_prefs("collect", dict(state))
-        if not j["players"] and not j["recent"]:
+        if not j["players"] and not j["recent"] and not j["via"]:
             ui.notify("Nobody to read with these choices.", type="warning")
             return
-        payload = json.dumps({k: j[k] for k in ("mode", "label", "players", "recent", "find")})
+        payload = json.dumps({k: j[k] for k in ("mode", "label", "players", "recent", "find", "via")})
         try:
             sent = await ui.run_javascript(
                 "(() => { if (!window.opener) return false; "

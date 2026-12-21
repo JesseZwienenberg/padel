@@ -1432,30 +1432,153 @@ def _name_key(name) -> str:
     return re.sub(r"\s+", " ", str(name or "")).strip().lower()
 
 
+_ROSTER_SLOTS = ("t1p1_id", "t1p2_id", "t2p1_id", "t2p2_id")
+
+
+def _iso_day(value) -> str:
+    try:
+        return pd.Timestamp(value).date().isoformat()
+    except (TypeError, ValueError):
+        return ""
+
+
+class _SharedMatches:
+    """Finds a registered player in the stored matches through what they played (a roster row's `played`,
+    read on MijnKNLTB): a stored match on the same day with their partner and opponents in it has them in
+    the remaining place, under whatever name the database knows them by."""
+
+    def __init__(self, players: pd.DataFrame, raw: pd.DataFrame | None):
+        self.name: dict[int, str] = {}
+        self.member: dict[int, str] = {}
+        if players is not None and len(players):
+            numbers = players["member_no"] if "member_no" in players else [None] * len(players)
+            for pid, name, no in zip(players["player_id"], players["name"], numbers):
+                self.name[int(pid)] = _name_key(name)
+                if isinstance(no, str) and no:
+                    self.member[int(pid)] = no
+        self.by_day: dict[str, list[list[int | None]]] = {}
+        if raw is not None and len(raw):
+            for r in raw[["date", *_ROSTER_SLOTS]].itertuples(index=False):
+                ids = [int(x) if pd.notna(x) else None for x in r[1:]]
+                self.by_day.setdefault(_iso_day(r[0]), []).append(ids)
+
+    def votes(self, row: dict) -> dict[int, int]:
+        """{player id: weight}: 2 for every stored match where partner and both opponents fit, 1 where two
+        of the three do. Member numbers count only when the player's own is known (the H2H link lists all
+        four numbers, in no reliable order)."""
+        own = row.get("member_no") or None
+        out: dict[int, int] = {}
+        for m in row.get("played") or ():
+            partner = {_name_key(n) for n in m.get("p") or ()}
+            opps = {_name_key(n) for n in m.get("o") or ()}
+            others = set(m.get("m") or ()) - {own} if own else set()
+
+            def fits(pid, names) -> bool:
+                return pid is not None and (self.name.get(pid) in names or self.member.get(pid) in others)
+
+            for ids in self.by_day.get(m.get("d") or "", ()):
+                for team, other in ((ids[:2], ids[2:]), (ids[2:], ids[:2])):
+                    for i in (0, 1):
+                        cand, mate = team[i], team[1 - i]
+                        if cand is None or self.name.get(cand) in partner | opps or self.member.get(cand) in others:
+                            continue            # that is somebody else of this match
+                        if own and self.member.get(cand) not in (None, own):
+                            continue            # another member number: another person
+                        hits = int(fits(mate, partner)) + sum(fits(o, opps) for o in other)
+                        if hits >= 2:
+                            out[cand] = out.get(cand, 0) + (2 if hits == 3 else 1)
+        return out
+
+
+def _clear_winner(votes: dict[int, int]) -> int | None:
+    """The player with the most votes, if that is at least one full match and nobody else has as many."""
+    if not votes:
+        return None
+    ranked = sorted(votes.items(), key=lambda kv: -kv[1])
+    if ranked[0][1] < 2 or (len(ranked) > 1 and ranked[1][1] == ranked[0][1]):
+        return None
+    return ranked[0][0]
+
+
 def match_roster(roster: list[dict], players: pd.DataFrame, counts: pd.Series | None = None,
-                 ratings: pd.Series | None = None) -> list[int | None]:
+                 ratings: pd.Series | None = None, raw: pd.DataFrame | None = None) -> list[int | None]:
     """The player id for every roster row (a registered player of a tournament category), or None when
-    nobody of that name is in the database. The page has no member numbers, so the match is on the
-    name (capitals and spaces ignored). With several players of one name: the one whose rating
-    (`ratings`: player id -> rating now) is closest to the rating on the page, else the one with the
-    most matches (`counts`)."""
+    the database does not have them.
+
+    A row the browser script read on MijnKNLTB (`profile_guid`, `member_no`, `played`) is found first by
+    that profile or member number, then through a stored match they played (`_SharedMatches`, with `raw`):
+    that also finds them under another spelling of their name and tells namesakes apart. Otherwise the
+    match is on the name (capitals and spaces ignored). With several players of one name: the one whose
+    rating (`ratings`: player id -> rating now) is closest to the rating on the page, else the one with
+    the most matches (`counts`)."""
     by_name: dict[str, list[int]] = {}
+    by_guid: dict[str, int] = {}
+    by_member: dict[str, int] = {}
     if players is not None and len(players):
         for pid, name in zip(players["player_id"], players["name"]):
             by_name.setdefault(_name_key(name), []).append(int(pid))
+        for col, index in (("profile_guid", by_guid), ("member_no", by_member)):
+            if col in players:
+                for pid, v in zip(players["player_id"], players[col]):
+                    if isinstance(v, str) and v:
+                        index[v.lower()] = int(pid)
+    shared = _SharedMatches(players, raw) if raw is not None and len(raw) else None
     n = (lambda pid: int(counts.get(pid, 0))) if counts is not None else (lambda pid: 0)
     out = []
     for row in roster:
-        cands = by_name.get(_name_key(row.get("name")), [])
-        if len(cands) > 1:
-            listed = row.get("rating")
+        pid = by_guid.get((row.get("profile_guid") or "").lower()) or by_member.get((row.get("member_no") or "").lower())
+        if pid is None and shared is not None and row.get("played"):
+            pid = _clear_winner(shared.votes(row))
+        if pid is None:
+            cands = by_name.get(_name_key(row.get("name")), [])
+            if len(cands) > 1:
+                listed = row.get("rating")
 
-            def off(pid: int) -> float:
-                r = ratings.get(pid) if ratings is not None and listed is not None else None
-                return abs(r - listed) if r is not None and pd.notna(r) else float("inf")
-            cands = sorted(cands, key=lambda pid: (off(pid), -n(pid), pid))
-        out.append(cands[0] if cands else None)
+                def off(pid: int) -> float:
+                    r = ratings.get(pid) if ratings is not None and listed is not None else None
+                    return abs(r - listed) if r is not None and pd.notna(r) else float("inf")
+                cands = sorted(cands, key=lambda pid: (off(pid), -n(pid), pid))
+            pid = cands[0] if cands else None
+        out.append(pid)
     return out
+
+
+def roster_bridges(roster: list[dict], ids: list[int | None], players: pd.DataFrame) -> list[dict]:
+    """For the group run on profiel.knltb.nl: the stored players with a link who played a registered
+    player that has no link yet (in what the browser script read on MijnKNLTB), so that the script reads
+    those first, from the newest match down to the day they met, and finds the link there.
+
+    Each: {"id": profile id, "name", "dates": the days they met, newest first, "for": the names the script
+    looks for (the database's name when the player is stored, else the one on the list)}, the ones that
+    can find the most players first, then the most recent."""
+    info = players.set_index("player_id").to_dict("index") if players is not None and len(players) else {}
+    link = {pid: p.get("profile_id") for pid, p in info.items() if isinstance(p.get("profile_id"), str) and p.get("profile_id")}
+    by_name: dict[str, list[int]] = {}
+    by_member: dict[str, int] = {}
+    for pid, p in info.items():
+        by_name.setdefault(_name_key(p.get("name")), []).append(int(pid))
+        if isinstance(p.get("member_no"), str) and p.get("member_no"):
+            by_member[p["member_no"]] = int(pid)
+    bridges: dict[int, dict] = {}
+    for row, pid in zip(roster, ids):
+        if pid is not None and pid in link:
+            continue
+        who = (info.get(pid, {}).get("name") if pid is not None else None) or row.get("name")
+        own = row.get("member_no") or None
+        for m in row.get("played") or ():
+            found = {q for n in [*(m.get("p") or ()), *(m.get("o") or ())] for q in by_name.get(_name_key(n), ())}
+            if own:
+                found |= {by_member[no] for no in set(m.get("m") or ()) - {own} if no in by_member}
+            for q in found:
+                if q == pid or q not in link:
+                    continue
+                b = bridges.setdefault(q, {"id": link[q], "name": info[q].get("name") or "?", "dates": set(), "for": []})
+                if m.get("d"):
+                    b["dates"].add(m["d"])
+                if who and who not in b["for"]:
+                    b["for"].append(who)
+    out = [{**b, "dates": sorted(b["dates"], reverse=True)} for b in bridges.values() if b["dates"]]
+    return sorted(out, key=lambda b: (-len(b["for"]), [-int(x.replace("-", "")) for x in b["dates"][:1]], b["name"]))
 
 
 ROSTER_STATES = ("not in database", "no own page", "out of date", "imported")
@@ -1704,25 +1827,30 @@ def update_job(entries: list[dict], mine=None) -> dict:
     own = [e for e in imported if mine is None or e["player_id"] in mine]
     todo = [e for e in own if not e["recent"] and e["id"] is not None]
     return {"mode": "update", "label": "Update my players", "players": [_job_player(e) for e in todo],
-            "recent": [], "find": [],
+            "recent": [], "find": [], "via": [],
             "skipped": {"recent": sum(1 for e in own if e["recent"]),
                         "no_link": sum(1 for e in own if not e["recent"] and e["id"] is None),
                         "not_mine": len(imported) - len(own)}}
 
 
-def group_job(name: str, entries: list[dict], unknown_names: list[str]) -> dict:
+def group_job(name: str, entries: list[dict], unknown_names: list[str], via: list[dict] | None = None) -> dict:
     """The job "collect this group": its players with a known link (not the ones imported in the last
     days: "recent", read only when the script is stuck with players it cannot find), and "find": the
     players without a known link, by name. The script finds their link when they turn up as partner or
-    opponent on a page it reads."""
+    opponent on a page it reads. "via" (`roster_bridges`): players who met someone in "find", read just
+    far enough to find them, before the wider search."""
     linked = [e for e in entries if e["id"] is not None]
     find = [{**_job_player(e), "id": None} for e in entries if e["id"] is None]
     seen = {_name_key(e["name"]) for e in entries}
     find += [{"id": None, "name": n, "last": None, "seasons": {}, "newest": None}
              for n in dict.fromkeys(unknown_names) if _name_key(n) not in seen]
+    wanted = {_name_key(f["name"]) for f in find}
+    via = [{**b, "for": [n for n in b["for"] if _name_key(n) in wanted]} for b in (via or [])]
+    via = [b for b in via if b["for"]]
     return {"mode": "group", "label": name, "players": [_job_player(e) for e in linked if not e["recent"]],
-            "recent": [_job_player(e) for e in linked if e["recent"]], "find": find,
-            "skipped": {"recent": sum(1 for e in linked if e["recent"]), "no_link": len(find)}}
+            "recent": [_job_player(e) for e in linked if e["recent"]], "find": find, "via": via,
+            "skipped": {"recent": sum(1 for e in linked if e["recent"]), "no_link": len(find),
+                        "via": len({_name_key(n) for b in via for n in b["for"]})}}
 
 
 def my_players(raw: pd.DataFrame, me_id, extra=()) -> set[int]:

@@ -515,7 +515,8 @@ def test_category_import_makes_and_updates_a_group(db_url, category_page, page):
     assert g["name"] == "Zilverdam Jubileum: 1 Jaar Padel op de Baan · HD5" and g["members"] == []
     assert len(g["roster"]) == 34 and str(g["starts_on"]) == "2026-11-23" and g["roster_at"] is not None
     assert g["roster"][0] == {"team": 1, "slot": 1, "name": "Siebe Oude merelveld", "club": "Distelbroek-Tennis",
-                              "rating": 5.859, "seed": 1, "status": "Hoofdschema", "url": g["roster"][0]["url"]}
+                              "rating": 5.859, "seed": 1, "status": "Hoofdschema", "url": g["roster"][0]["url"],
+                              "profile_guid": None, "member_no": None, "played": None}     # saved by hand: no matches
     shorter = copy.deepcopy(category_page)
     shorter.entries = shorter.entries[:3]
     with db.session_scope(db_url) as s:                 # the same category again: the roster is replaced

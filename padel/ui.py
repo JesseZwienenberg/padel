@@ -122,7 +122,7 @@ def _roster_members(data: dict) -> None:
     ratings = latest.set_index("player_id")["rating"] if len(latest) else None
     counts = latest.set_index("player_id")["matches"] if len(latest) else None
     for g in groups.values():
-        g["roster_ids"] = metrics.match_roster(g["roster"], data["players"], counts, ratings)
+        g["roster_ids"] = metrics.match_roster(g["roster"], data["players"], counts, ratings, data["raw"])
         g["members"] = sorted(set(g["members"]) | {p for p in g["roster_ids"] if p is not None})
 
 
