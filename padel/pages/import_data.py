@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import re
 
 import pandas as pd
@@ -38,7 +39,17 @@ SAVE_ALL_HELP = """**Once: make the bookmark.** Tap **Copy bookmark** below, the
 
 It only reads what the page shows, and sends it to this app only, when you tap the button. The app itself never
 contacts the KNLTB site. If sending does not work, **Download file** gives you one file to upload here.
-**Copy script** is the same thing for the browser console (F12 → Console)."""
+**Copy script** is the same thing for the browser console (F12 → Console).
+
+**More players at once.** Start the bookmark anywhere on profiel.knltb.nl (the Dashboard is fine) and tap **More
+players**. This app opens: choose *Update my players* (new matches of everyone you imported before, the players
+you meet most first) or a group from Scouting, and tap **Start**. The KNLTB page then reads the players one after
+the other and only what can be new. **Stop** ends it early and keeps what was read; then **Send to padel app**
+as usual."""
+COLLECT_SITE = "https://profiel.knltb.nl"
+MANY_FILES = 6      # from here on the previews are summed up in one line first
+
+
 WAITING = ("Waiting for the matches from the KNLTB tab… If nothing shows up here, go back to that tab and tap "
            "Send to padel app again, or download the file there and upload it below.")
 
@@ -46,10 +57,13 @@ WAITING = ("Waiting for the matches from the KNLTB tab… If nothing shows up he
 def render() -> None:
     files: list[dict] = []      # {"name", "page", "season", "owner"}: parsed uploads waiting for confirmation
     messages: list[str] = []
+    notes: list[str] = []       # what the browser script said about its run (stopped early, players not found)
     from_site = kit.query("from") == "knltb"    # opened by the bookmark's "Send to padel app"
 
     with theme.page_shell("Import", active="import"):
         top = ui.column().classes("w-full gap-4") if from_site else contextlib.nullcontext()
+        if kit.query("collect"):        # opened by the bookmark's "More players": say who it should read
+            _collect(kit.ctx())
         ui.markdown(INTRO).classes("ph-muted text-sm")
 
         async def uploaded(e) -> None:
@@ -60,11 +74,19 @@ def render() -> None:
                 return
             pages = await run.io_bound(parser.parse_file, data)
             messages.clear()        # the result of the previous import does not belong to this upload
+            notes.clear()
+            note = parser.export_note(data)
+            if note:
+                notes.append(note)
+            players = {parser.history_key(p)[::2] for p in pages if parser.history_key(p)}
             for page in pages:      # a file from the browser script holds every season of a player
                 if len(pages) > 1 and page.ok and not page.matches:
                     continue        # a season without matches: nothing to import
                 several = len(pages) > 1 and page.season is not None
-                add_file(files, f"{e.file.name} · {page.season.label}" if several else e.file.name, page)
+                who = f"{page.owner_name} · " if several and len(players) > 1 and page.owner_name else ""
+                add_file(files, f"{e.file.name} · {who}{page.season.label}" if several else e.file.name, page)
+            c = kit.ctx()
+            await run.io_bound(lambda: [_check(f, c) for f in files])    # many players: not in the page's own time
             previews.refresh()
 
         uploader = ui.upload(label="Saved rating pages (.html, .mht)", multiple=True, auto_upload=True,
@@ -105,6 +127,7 @@ def render() -> None:
                 overview.refresh()
                 return
             messages.clear()
+            notes.clear()
             for name, res in results:
                 messages.append(f"{name}: {res.n_new} new matches, {res.n_existing} already present, "
                                 f"{res.n_players_new} new players."
@@ -124,16 +147,35 @@ def render() -> None:
         @ui.refreshable
         def previews() -> None:
             c = kit.ctx()
-            for msg in messages:
-                theme.note(msg, "ok")
+            if len(messages) > MANY_FILES:
+                with ui.expansion(f"Imported {len(messages)} seasons").classes("w-full ph-card"):
+                    for msg in messages:
+                        ui.label(msg).classes("text-sm")
+            else:
+                for msg in messages:
+                    theme.note(msg, "ok")
+            for msg in notes:
+                theme.note(msg)
             if from_site and not files and not messages:
                 theme.note(WAITING)
             known_seasons = sorted(set(c.raw["season"]) if len(c.raw) else set(),
                                    key=lambda s: parser.season_start_year(s) or 0, reverse=True)
             ready = []
+            if len(files) > MANY_FILES:
+                # a file with many players: what is in it in one line, and what needs a look first
+                checks = [_check(f, c) for f in files]
+                new = sum(k["n_new"] for k in checks)
+                with_new = sum(1 for k in checks if k["n_new"])
+                players = len({parser.history_key(f["page"])[::2] if parser.history_key(f["page"]) else f["name"]
+                               for f in files})
+                theme.note(f"{len(files)} seasons of {players} player{'s' if players != 1 else ''}: {new} new "
+                           f"match{'es' if new != 1 else ''} in {with_new} of them; the other "
+                           f"{len(files) - with_new} have nothing new. Seasons that need a look and seasons with "
+                           "new matches are listed first.")
+                files.sort(key=lambda f: (_check(f, c)["status"] == "ok", not _check(f, c)["n_new"]))
             for f in files:
                 with theme.card(pad=10, cls="w-full"):
-                    season = _preview(f, c, known_seasons, previews.refresh)
+                    season = _preview(f, c, known_seasons, previews.refresh, lazy=len(files) > MANY_FILES)
                 if season:
                     ready.append((f, season))
             if ready:
@@ -142,7 +184,8 @@ def render() -> None:
                 with ui.row().classes("items-center gap-3"):   # while it runs: a spinner and a line saying so
                     button = ui.button(f"Import {seasons}", icon="download_done").props(
                         "unelevated rounded" + (" loading" if busy["on"] else "")).mark("import-button")
-                    status = ui.label(f"Importing {seasons}… this takes a few seconds").classes(
+                    status = ui.label(f"Importing {seasons}… this takes "
+                                      + ("a few seconds" if n <= MANY_FILES else "a minute or so")).classes(
                         "ph-muted text-sm").mark("import-status")
                     status.set_visibility(busy["on"])
                 button.on_click(lambda: do_import(button, status, ready))
@@ -206,7 +249,118 @@ def add_file(files: list[dict], name: str, page: parser.ParsedPage) -> None:
         f["page"] = parser.merge_history_pages(f["parts"]) if len(f["parts"]) > 1 else f["parts"][0]
 
 
-def _preview(f: dict, c: kit.Ctx, known_seasons: list[str], redraw) -> str | None:
+def _check(f: dict, c: kit.Ctx) -> dict:
+    """What the preview of a file needs from the database and the checks: how many matches are new, the
+    stored matches with another score, the validation report. Kept with the file until its page, season
+    or owner changes: a file from the browser script can hold a season of dozens of players."""
+    page = f["page"]
+    season = page.season.label if page.season else None
+    if page.kind == "fragment":
+        season = parser.normalize_season(f["season"]) if f.get("season") else None
+    key = (id(page), season, page.member_no)
+    kept = f.get("check")
+    if kept is not None and kept["key"] == key:
+        return kept
+    if page.errors:
+        f["check"] = {"key": key, "n_new": 0, "n_known": 0, "conflicts": [], "report": None, "status": "error"}
+        return f["check"]
+    with db.session_scope() as s:
+        # (a match history page's players are matched to the stored ones here, before the checks)
+        n_new, n_known = importer.count_new(s, page)
+        # a stored match with the same date and players but another score: corrected on the site?
+        conflicts = [{"date": x["match"].date, "team 1": " / ".join(p.name for p in x["match"].team1),
+                      "team 2": " / ".join(p.name for p in x["match"].team2),
+                      "stored score": x["stored"].score_text or "walkover",
+                      "score on this page": x["match"].score_text or "walkover"}
+                     for x in importer.score_conflicts(s, page)]
+    report = importer.validate(page, season, c.formula_from, c.c)
+    status = importer.report_status(report)
+    if conflicts and status == "ok":
+        status = "warning"
+    f["check"] = {"key": key, "n_new": n_new, "n_known": n_known, "conflicts": conflicts, "report": report,
+                  "status": status}
+    return f["check"]
+
+
+def _collect(c: kit.Ctx) -> None:
+    """Opened by the browser script's "More players": choose who it should read. The answer (who, and what
+    of them is imported already) goes to the profiel.knltb.nl tab that opened this page, and only to it."""
+    prefs = kit.load_prefs("collect", {"what": "update", "days": 4})
+    groups = c.groups or {}
+    options = {"update": "Update my players: new matches of everyone I imported before"}
+    options.update({f"group:{gid}": f"Group: {g['name']}" for gid, g in groups.items()})
+    state = {"what": prefs["what"] if prefs["what"] in options else "update", "days": max(0, int(prefs["days"]))}
+
+    def job() -> dict:
+        if state["what"] == "update":
+            ids = list(dict.fromkeys(c.seasons["player_id"])) if len(c.seasons) else []
+            return metrics.update_job(metrics.collect_entries(
+                ids, c.seasons, c.imports, c.raw, c.orders, c.players, c.me_id, state["days"]))
+        g = groups[int(state["what"].split(":")[1])]
+        unknown = [r["name"] for r, pid in zip(g["roster"], g.get("roster_ids") or []) if pid is None]
+        return metrics.group_job(g["name"], metrics.collect_entries(
+            g["members"], c.seasons, c.imports, c.raw, c.orders, c.players, c.me_id, state["days"]), unknown)
+
+    def text(j: dict) -> str:
+        n, skipped, days = len(j["players"]), j["skipped"], state["days"]
+        last = f"imported in the last {days} day{'s' if days != 1 else ''}"
+        if j["mode"] == "update":
+            return (f"{n} player{'s' if n != 1 else ''} to check: you first, then the ones you meet most. Of each, "
+                    "only the pages that can hold new matches are read."
+                    + (f" Left out: {skipped['recent']} {last}." if skipped["recent"] else "")
+                    + (f" {skipped['no_link']} without a known link to their profile cannot be read."
+                       if skipped["no_link"] else ""))
+        return (f"{n} player{'s' if n != 1 else ''} of this group to read."
+                + (f" {skipped['recent']} {last}: only read when others cannot be found." if skipped["recent"] else "")
+                + (f" {skipped['no_link']} without a link to their profile yet: read as soon as they turn up as "
+                   "partner or opponent on a page that is read." if skipped["no_link"] else ""))
+
+    async def start() -> None:
+        j = job()
+        kit.save_prefs("collect", dict(state))
+        if not j["players"] and not j["recent"]:
+            ui.notify("Nobody to read with these choices.", type="warning")
+            return
+        payload = json.dumps({k: j[k] for k in ("mode", "label", "players", "recent", "find")})
+        try:
+            sent = await ui.run_javascript(
+                "(() => { if (!window.opener) return false; "
+                f"window.opener.postMessage({{padelApp: 'job', job: {payload}}}, {json.dumps(COLLECT_SITE)}); "
+                "setTimeout(() => window.close(), 400); return true; })()", timeout=10)
+        except TimeoutError:
+            sent = False
+        if sent:
+            ui.notify("Started. Go back to the KNLTB tab: it shows how far it is.", type="positive", timeout=0)
+        else:
+            ui.notify("This page was not opened by the bookmark. Start the bookmark on profiel.knltb.nl and tap "
+                      "More players there.", type="warning", multi_line=True)
+
+    with theme.card(cls="w-full"):
+        theme.heading("Collect more players", "The KNLTB tab that opened this page reads them, one after the "
+                                              "other. You can stop it there at any time and keep what was read.")
+
+        @ui.refreshable
+        def summary() -> None:
+            ui.label(text(job())).classes("text-sm").mark("collect-summary")
+
+        def choose(key):
+            def handler(e) -> None:
+                value = e.value if key == "what" else e.sender.value
+                state[key] = value if key == "what" else max(0, int(value or 0))
+                summary.refresh()
+            return handler
+
+        ui.select(options, value=state["what"], label="What", on_change=choose("what")).props(
+            "outlined dense").classes("w-full").mark("collect-what")
+        ui.number("Leave out players imported in the last … days", value=state["days"], min=0, max=365,
+                  step=1, format="%d").props("outlined dense").classes("w-full").on(
+            "change", choose("days")).mark("collect-days").tooltip(
+            "0 reads everyone. In a group these players are still read when others cannot be found.")
+        summary()
+        ui.button("Start", icon="play_arrow", on_click=start).props("unelevated rounded").mark("collect-start")
+
+
+def _preview(f: dict, c: kit.Ctx, known_seasons: list[str], redraw, lazy: bool = False) -> str | None:
     """Preview and validation of one uploaded file, as one line that opens to the full report.
     Returns the season when the file can be imported."""
     page = f["page"]
@@ -225,20 +379,13 @@ def _preview(f: dict, c: kit.Ctx, known_seasons: list[str], redraw) -> str | Non
             owner_member = f["owner"]
             page.member_no = owner_member
 
-    with db.session_scope() as s:
-        # (a match history page's players are matched to the stored ones here, before the checks)
-        n_new, n_known = importer.count_new(s, page)
-        # a stored match with the same date and players but another score: corrected on the site?
-        conflicts = [{"date": x["match"].date, "team 1": " / ".join(p.name for p in x["match"].team1),
-                      "team 2": " / ".join(p.name for p in x["match"].team2),
-                      "stored score": x["stored"].score_text or "walkover",
-                      "score on this page": x["match"].score_text or "walkover"}
-                     for x in importer.score_conflicts(s, page)]
-    report = importer.validate(page, season, c.formula_from, c.c)
+    check = _check(f, c)
+    n_new, n_known, conflicts, report = check["n_new"], check["n_known"], check["conflicts"], check["report"]
     status = importer.report_status(report)
     walkovers = sum(1 for m in page.matches if m.walkover)
     header_n = page.season.n_matches if page.season else None
-    short = header_n is not None and len(page.matches) + len(page.skipped) + len(page.pending) < header_n
+    short = (header_n is not None and not page.partial
+             and len(page.matches) + len(page.skipped) + len(page.pending) < header_n)
     ready = bool(season and (owner_member or page.kind == "page")) and (not short or f.get("short_ok"))
     needs_input = fragment or short or bool(conflicts)
 
@@ -288,26 +435,43 @@ def _preview(f: dict, c: kit.Ctx, known_seasons: list[str], redraw) -> str | Non
 
             ui.checkbox(f"Update the stored score of {'these matches' if n != 1 else 'this match'}",
                         value=bool(f.get("update_scores")), on_change=set_update).mark("update-scores")
-        for chk in report["checks"]:
-            with ui.column().classes("w-full gap-1"):
-                theme.note(f"{chk['name']} · {chk['detail']}", KIND[chk["status"]])
-                if chk["items"]:
-                    with ui.expansion(f"Details ({len(chk['items'])})").classes("w-full"):
-                        items = chk["items"]
-                        # reported / predicted (formula check) are the owner's change of the rating number
-                        kit.table(pd.DataFrame(items if isinstance(items[0], dict) else {"item": items}), height=320,
-                                  formats={"reported": "chg4", "predicted": "chg4", "date": "date"})
+        # with many seasons at once (`lazy`) the checks and the match list are only made when the line is
+        # opened: a file with many players would otherwise send hundreds of tables to the browser
+        def details() -> None:
+            for chk in report["checks"]:
+                with ui.column().classes("w-full gap-1"):
+                    theme.note(f"{chk['name']} · {chk['detail']}", KIND[chk["status"]])
+                    if chk["items"]:
+                        with ui.expansion(f"Details ({len(chk['items'])})").classes("w-full"):
+                            items = chk["items"]
+                            # reported / predicted (formula check) are the owner's change of the rating number
+                            kit.table(pd.DataFrame(items if isinstance(items[0], dict) else {"item": items}), height=320,
+                                      formats={"reported": "chg4", "predicted": "chg4", "date": "date"})
 
-        with ui.expansion(f"Preview of the {len(page.matches)} parsed matches").classes("w-full"):
-            def team(players) -> str:
-                return " / ".join(f"{p.name} ({p.rating:.4f})" if p.rating is not None else p.name for p in players)
+            with ui.expansion(f"Preview of the {len(page.matches)} parsed matches").classes("w-full"):
+                def team(players) -> str:
+                    return " / ".join(f"{p.name} ({p.rating:.4f})" if p.rating is not None else p.name for p in players)
 
-            prev = pd.DataFrame([{
-                "date": m.date, "event": m.event_name, "round": m.round, "team 1": team(m.team1),
-                "team 2": team(m.team2), "score": m.score_text or m.message or "walkover",
-                "winner": f"team {m.winner}", "owner": m.owner_result, "change": m.reported_change,
-            } for m in page.matches])
-            kit.table(prev, height=420, formats={"date": "date", "change": "chg4"})
+                prev = pd.DataFrame([{
+                    "date": m.date, "event": m.event_name, "round": m.round, "team 1": team(m.team1),
+                    "team 2": team(m.team2), "score": m.score_text or m.message or "walkover",
+                    "winner": f"team {m.winner}", "owner": m.owner_result, "change": m.reported_change,
+                } for m in page.matches])
+                kit.table(prev, height=420, formats={"date": "date", "change": "chg4"})
+
+        opened = {"built": not lazy or status != "ok" or needs_input}
+        box = ui.column().classes("w-full gap-2")
+        if opened["built"]:
+            with box:
+                details()
+
+        def open_details(e) -> None:
+            if e.value and not opened["built"]:
+                opened["built"] = True
+                with box:
+                    details()
+
+        exp.on_value_change(open_details)
 
     if short:
         # fewer matches than the header says: probably a page that was cut off or saved too early

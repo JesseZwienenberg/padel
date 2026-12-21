@@ -130,6 +130,23 @@ from this repository through jsDelivr, pinned to the version the app runs and ch
 the browser runs exactly that file or shows that it could not. **Copy script** gives the whole script,
 for the browser console on a PC. The app itself still never contacts the KNLTB site.
 
+**More players at once.** Start the bookmark anywhere on profiel.knltb.nl (the Dashboard is fine) and tap
+**More players**. The app opens and asks what to collect:
+
+- *Update my players*: new matches of everyone you imported before. You first, then the players who are most
+  often in your matches. Of each player only the pages that can hold new matches are read: the newest season
+  from the top down to the last match the app has, and seasons the app does not have yet.
+- *A group* from Scouting (its page has a button that chooses the group for you): every player of the group.
+  A player whose profile link the app does not know yet (a tournament page does not give it) is read as soon
+  as they turn up as partner or opponent on a page that is read.
+
+"Leave out players imported in the last … days" (4 at first) skips whoever you brought in recently; 0 reads
+everyone. In a group those players are still read when the others bring no new links. Tap **Start**, go back to
+the KNLTB tab and keep it on screen: it reads one player after the other at the same calm pace. **Stop and keep
+what was read** ends it early; a season that was only half read is left out, so nothing is ever half there. Then
+**Send to padel app** and **Import**, as for one player. Importing is what makes a player count as up to date.
+After an update of the app, copy the bookmark again: it loads exactly the version it was copied for.
+
 **By hand, on a PC.** Choose **Padel** and the season, wait until the matches appear, save with Ctrl+S →
 "Webpage, Complete" and upload the `.html` on the **Import** page. A page saved as one file (`.mht` or
 `.mhtml`: "Webpage, Single File", or "save page" in a phone's browser) works as well. The list shows 10 matches a page and only

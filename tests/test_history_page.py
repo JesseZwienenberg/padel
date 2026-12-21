@@ -560,7 +560,7 @@ def test_both_halves_of_sending_speak_the_same_language():
     node_check(take)
     assert "getElement(12)" in take
     assert "'/import?from=knltb'" in send           # what makes the Import page run the other half
-    assert "data.padelApp !== 'ready'" in send and "{ padelApp: 'ready' }" in take
+    assert "e.data.padelApp === 'ready'" in send and "{ padelApp: 'ready' }" in take
     assert "{ padelApp: 'matches', name: file.name, html: file.html }" in send
     assert "data.padelApp !== 'matches'" in take and "e.data.html" in take and "e.data.name" in take
     # each side only talks to the other: the matches go to the app's own address, and only MijnKNLTB is heard
@@ -577,7 +577,7 @@ def test_started_on_the_dashboard_the_script_offers_the_full_list():
     s = browser.script("https://padel.example")
     assert "'Open all matches'" in s and "start the bookmark (psave) again there" in s
     assert "'/wedstrijdgeschiedenis'" in s and "searchParams.set('sport', 'Padel')" in s
-    assert "const site = 'https://profiel.knltb.nl';" in s and f"https://{parser.HISTORY_HOST}" == "https://profiel.knltb.nl"
+    assert "const SITE = 'https://profiel.knltb.nl';" in s and f"https://{parser.HISTORY_HOST}" == "https://profiel.knltb.nl"
 
 
 def test_the_bookmark_is_short_and_loads_exactly_this_script(monkeypatch):

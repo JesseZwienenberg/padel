@@ -151,7 +151,11 @@ def validate(page: ParsedPage, season: str | None = None, formula_from: str | No
         detail = (f"{n} matches parsed ({walkovers} walkovers"
                   + (f", {len(page.pending)} without a result yet" if page.pending else "")
                   + f"), header says {hdr.n_matches}.")
-        add("Match count", "ok" if n == hdr.n_matches else "warning", detail)
+        if page.partial and n < hdr.n_matches:
+            add("Match count", "info", f"The newest {n} of the season's {hdr.n_matches} matches: the update only "
+                "read the pages that can hold new matches, the older ones were imported before.")
+        else:
+            add("Match count", "ok" if n == hdr.n_matches else "warning", detail)
     else:
         add("Match count", "info", f"{len(page.matches)} matches parsed; no header count to compare with.")
 
@@ -181,7 +185,7 @@ def validate(page: ParsedPage, season: str | None = None, formula_from: str | No
         if hdr.start_rating is not None:
             first = views[0]["start"]
             ok = abs(first - hdr.start_rating) <= CHAIN_TOLERANCE
-            pages_missing = page.layout == "history" and page.page_count > len(page.page_numbers)
+            pages_missing = page.layout == "history" and (page.page_count > len(page.page_numbers) or page.partial)
             add("Start rating", "ok" if ok else "info",
                 f"Rating at the first match {first:.4f}, header start rating {hdr.start_rating:.4f}."
                 + ("" if ok else " The earlier matches are on a page that is not here." if pages_missing
@@ -325,6 +329,21 @@ def _stored_without_result(session: Session, key: str, used: set[int]) -> db.Mat
         db.Match.dedupe_key == _no_result_key(key), db.Match.walkover.is_(True),
         db.Match.winner.is_(None))).scalar_one_or_none()
     return None if match is None or match.id in used else match
+
+
+def _order_shift(session: Session, owner_id: int, season: str, placed: list[tuple[int, db.Match]]) -> int:
+    """A page with only the newest matches of a season (`ParsedPage.partial`) counts its matches from 0,
+    while the stored list order of the season (`PlayerMatchOrder`) counts from the season's first match.
+    The number to add to the page's places so they continue the stored order: taken from the oldest
+    match of the page that is already in the stored list, else the page goes after everything stored."""
+    stored = dict(session.execute(
+        select(db.PlayerMatchOrder.match_id, db.PlayerMatchOrder.source_order)
+        .join(db.Match, db.Match.id == db.PlayerMatchOrder.match_id)
+        .where(db.PlayerMatchOrder.player_id == owner_id, db.Match.season == season)).all())
+    for order, match in placed:
+        if match.id in stored:
+            return stored[match.id] - order
+    return max(stored.values()) + 1 if stored else 0
 
 
 def _update_score(match: db.Match, m: ParsedMatch, key: str, rows: list) -> None:
@@ -582,6 +601,7 @@ def import_page(session: Session, page: ParsedPage, filename: str = "", season: 
     ordered, _, _ = chronological(page)
     n_new = n_existing = n_updated = n_filled = 0
     used: set[int] = set()      # stored matches already matched to a match of this page
+    placed: list[tuple[int, db.Match]] = []     # (place in this page's order, stored match)
     corrected = {x["key"]: x["stored"] for x in score_conflicts(session, page)} if update_scores else {}
     for order, m in enumerate(ordered):
         rows = [_get_or_create_player(session, p, cache, new_players, known) for p in m.players]
@@ -619,12 +639,15 @@ def import_page(session: Session, page: ParsedPage, filename: str = "", season: 
                 match.retired = m.retired
             _fill_ratings(match, rows, m)
         used.add(match.id)
-        if owner is not None:
+        placed.append((order, match))
+    if owner is not None:
+        shift = _order_shift(session, owner.id, season, placed) if page.partial else 0
+        for order, match in placed:
             po = session.get(db.PlayerMatchOrder, (owner.id, match.id))
             if po is None:
-                session.add(db.PlayerMatchOrder(player_id=owner.id, match_id=match.id, source_order=order))
+                session.add(db.PlayerMatchOrder(player_id=owner.id, match_id=match.id, source_order=order + shift))
             else:
-                po.source_order = order
+                po.source_order = order + shift
 
     if owner is not None and page.season is not None:
         ps = session.execute(select(db.PlayerSeason).where(

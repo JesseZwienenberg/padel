@@ -159,6 +159,7 @@ class ParsedPage:
     matches: list[ParsedMatch] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
     pending: list[str] = field(default_factory=list)    # matches without a result yet: left out (`no_result_yet`)
+    partial: bool = False       # only the newest matches of the season, on purpose (the browser script's update)
     has_padel_summary: bool = False
     match_list_loaded: bool = False
     errors: list[str] = field(default_factory=list)
@@ -969,20 +970,45 @@ def parse_file(html: str | bytes) -> list[ParsedPage]:
     if not EXPORT_MARKER.search(raw):
         return [parse_page(raw)]
     head = raw[:raw.find("<body")] if "<body" in raw else ""      # the page's address is in there
-    seasons = [(sec.get("data-season") or "", str(sec)) for sec in _soup(raw).select("section.padel-app-season")]
-    if not seasons:
+    sections = _soup(raw).select("section.padel-app-season")
+    if not sections:
         page = ParsedPage(kind="page", layout="history")
         page.errors.append("This file from the browser script holds no seasons. Run the script again on the "
                            "match history page.")
         return [page]
-    return [parse_history_page(head + "<body>" + body + "</body>", season_label=label) for label, body in seasons]
+    pages = []
+    for sec in sections:
+        # a file with several players has each season's own address on its section; "partial": only the
+        # newest pages of the season were read, because the rest is already imported
+        url = sec.get("data-url") or ""
+        own_head = EXPORT_HEAD.format(url=url.replace("--", "")) if _SECTION_URL_RE.match(url) else head
+        page = parse_history_page(own_head + "<body>" + str(sec) + "</body>",
+                                  season_label=sec.get("data-season") or "")
+        page.partial = sec.get("data-partial") == "1"
+        pages.append(page)
+    return pages
+
+
+EXPORT_HEAD = ('<!-- saved from url={url} --><html><head><meta charset="utf-8">'
+               '<meta name="padel-app-export" content="1"></head>')
+_SECTION_URL_RE = re.compile(r"https://profiel\.knltb\.nl/[A-Za-z0-9/_?=&.%-]*$")
+_EXPORT_NOTE_RE = re.compile(r'<meta[^>]+name="padel-app-note"[^>]+content="([^"]*)"', re.I)
+
+
+def export_note(html: str | bytes) -> str | None:
+    """What the browser script says about its run in a file with several players (who it could not find
+    or read, whether it was stopped early), for the Import page."""
+    import html as html_lib
+    m = _EXPORT_NOTE_RE.search(_text(html)[:20000])
+    return _clean(html_lib.unescape(m.group(1)))[:600] or None if m else None
 
 
 def history_key(page: ParsedPage) -> tuple | None:
-    """Pages with the same key are pages of one player's match history in one season."""
+    """Pages with the same key are pages of one player's match history in one season (two players of
+    one name differ by their profile)."""
     if page.layout != "history" or page.errors or not page.owner_name or not page.season:
         return None
-    return page.owner_name.lower(), page.season.label
+    return page.owner_name.lower(), page.season.label, page.profile_id
 
 
 def merge_history_pages(parts: list[ParsedPage]) -> ParsedPage:
@@ -993,6 +1019,7 @@ def merge_history_pages(parts: list[ParsedPage]) -> ParsedPage:
     parts = sorted(parts, key=lambda p: p.page_no)
     merged = copy.deepcopy(parts[0])
     merged.matches, merged.skipped, merged.pending, merged.page_numbers = [], [], [], []
+    merged.partial = any(p.partial for p in parts)
     for part in parts:
         if part.page_no in merged.page_numbers:
             continue

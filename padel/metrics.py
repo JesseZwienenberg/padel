@@ -1560,6 +1560,7 @@ def head_to_head_records(my_table: pd.DataFrame, player_ids) -> pd.DataFrame:
 
 HISTORY_PAGE_URL = "https://profiel.knltb.nl/profiel/{id}/wedstrijdgeschiedenis?sport=Padel"
 OWN_HISTORY_URL = "https://profiel.knltb.nl/wedstrijdgeschiedenis?sport=Padel"
+OWN_DASHBOARD_URL = "https://profiel.knltb.nl/dashboard"
 
 
 def rating_page_url(profile_id, me: bool = False) -> str | None:
@@ -1612,6 +1613,102 @@ def import_freshness(seasons: pd.DataFrame, imports: pd.DataFrame, raw: pd.DataF
         })
     out = pd.DataFrame(rows, columns=cols)
     return out.sort_values(["imported_at", "player"], na_position="first").reset_index(drop=True)
+
+
+# ------------------------------------------------------------------ collecting many players at once
+
+COLLECT_SEASON_SLACK = 3    # a stored season this many matches short of its header still counts as whole
+
+
+def collect_entries(player_ids, seasons: pd.DataFrame, imports: pd.DataFrame, raw: pd.DataFrame, orders: dict,
+                    players: pd.DataFrame, me_id=None, days: int = 0, today=None) -> list[dict]:
+    """What the browser script needs to know about each of these players to read only what can be new
+    (`padel/browser/save_history.js`, "More players"). Per player:
+
+    - "id": their profile id on profiel.knltb.nl, "" for you (your own page has no id in its address),
+      None when no link to their profile is known;
+    - "last": the date of the newest match on their own imported pages (None: never imported);
+    - "seasons": {season: "done" | "part"} of their imported seasons ("part": clearly fewer matches
+      stored than the page's header counted, so it has to be read whole again), "newest": the newest
+      of those. The script reads the newest one from the top down to `last`, skips older whole ones
+      and reads every other season in full;
+    - "imported_at": their latest import, "recent": that was less than `days` days before `today`;
+    - "mine": in how many of your matches they played, with or against you.
+
+    You first, then the players you meet most."""
+    today = pd.Timestamp(today if today is not None else pd.Timestamp.now()).normalize()
+    info = players.set_index("player_id").to_dict("index") if len(players) else {}
+    slots = [f"{s}_id" for s in ("t1p1", "t1p2", "t2p1", "t2p2")]
+    mine: dict[int, int] = {}
+    if me_id is not None and len(raw):
+        played = raw[~raw["walkover"].astype(bool)]
+        with_me = played[(played[slots] == me_id).any(axis=1)]
+        mine = pd.concat([with_me[s] for s in slots]).value_counts().to_dict()
+    last_import = {}
+    if imports is not None and len(imports):
+        last_import = imports.dropna(subset=["owner_player_id"]).groupby("owner_player_id")["imported_at"].max().to_dict()
+    by_player = {pid: g for pid, g in seasons.groupby("player_id")} if seasons is not None and len(seasons) else {}
+    out = []
+    for pid in dict.fromkeys(int(p) for p in player_ids):
+        p = info.get(pid)
+        if p is None:
+            continue
+        listed = set((orders or {}).get(pid, {}))
+        own = raw[raw["match_id"].isin(listed)] if len(raw) and listed else raw.iloc[0:0]
+        states = {}
+        for r in (by_player[pid].itertuples() if pid in by_player else ()):
+            have = int((own["season"] == r.season).sum())
+            short = have < int(r.n_matches) - COLLECT_SEASON_SLACK if pd.notna(r.n_matches) else not have
+            states[r.season] = "part" if short else "done"
+        imported_at = last_import.get(pid)
+        profile = p.get("profile_id")
+        is_me = me_id is not None and pid == me_id
+        out.append({
+            "player_id": pid, "name": p.get("name") or "?",
+            "id": "" if is_me else (profile if isinstance(profile, str) and profile else None),
+            "last": pd.Timestamp(own["date"].max()).date().isoformat() if len(own) else None,
+            "seasons": states,
+            "newest": max(states, key=_season_order_key) if states else None,
+            "imported_at": imported_at if pd.notna(imported_at) else None,
+            "recent": bool(states) and pd.notna(imported_at)
+            and (today - pd.Timestamp(imported_at).normalize()).days < int(days),
+            "mine": int(mine.get(pid, 0)), "me": is_me,
+        })
+    return sorted(out, key=lambda e: (not e["me"], -e["mine"], e["name"].lower()))
+
+
+_JOB_FIELDS = ("id", "name", "last", "seasons", "newest")
+
+
+def _job_player(e: dict) -> dict:
+    return {k: e[k] for k in _JOB_FIELDS}
+
+
+def update_job(entries: list[dict]) -> dict:
+    """The job "look for new matches of everyone I imported before": the players with an own imported
+    page and a known link, without the ones imported in the last days. "skipped": {"recent", "no_link"}
+    counts, for the page that hands the job over."""
+    own = [e for e in entries if e["seasons"]]
+    todo = [e for e in own if not e["recent"] and e["id"] is not None]
+    return {"mode": "update", "label": "Update my players", "players": [_job_player(e) for e in todo],
+            "recent": [], "find": [],
+            "skipped": {"recent": sum(1 for e in own if e["recent"]),
+                        "no_link": sum(1 for e in own if not e["recent"] and e["id"] is None)}}
+
+
+def group_job(name: str, entries: list[dict], unknown_names: list[str]) -> dict:
+    """The job "collect this group": its players with a known link (not the ones imported in the last
+    days: "recent", read only when the script is stuck with players it cannot find), and "find": the
+    players without a known link, by name. The script finds their link when they turn up as partner or
+    opponent on a page it reads."""
+    linked = [e for e in entries if e["id"] is not None]
+    find = [{**_job_player(e), "id": None} for e in entries if e["id"] is None]
+    seen = {_name_key(e["name"]) for e in entries}
+    find += [{"id": None, "name": n, "last": None, "seasons": {}, "newest": None}
+             for n in dict.fromkeys(unknown_names) if _name_key(n) not in seen]
+    return {"mode": "group", "label": name, "players": [_job_player(e) for e in linked if not e["recent"]],
+            "recent": [_job_player(e) for e in linked if e["recent"]], "find": find,
+            "skipped": {"recent": sum(1 for e in linked if e["recent"]), "no_link": len(find)}}
 
 
 def stale_pages(fresh: pd.DataFrame) -> pd.DataFrame:

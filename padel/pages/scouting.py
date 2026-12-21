@@ -156,6 +156,7 @@ def _scouting() -> None:
         if not members and not group["roster"]:
             theme.note("This group has no players yet. Pick them above or paste a list of names.")
             return
+        _collect_help(gid)
         rows = _player_rows(c, members)
         roster = _roster(c, group, rows) if group["roster"] else None
         if not members:
@@ -173,6 +174,27 @@ def _player_rows(c: kit.Ctx, members: list[int]) -> pd.DataFrame:
         return rows.merge(metrics.head_to_head_records(c.table(c.me_id), rows["player_id"]), on="player_id",
                           how="left")
     return rows.assign(vs_me=None, with_me=None)
+
+
+COLLECT_HELP = ("The bookmark from the Import page can read the match histories of this whole group in one go. "
+                "Tap the button, start the bookmark (psave) on the KNLTB page that opens, tap **More players** "
+                "there and then **Start**: this group is chosen already. Players without a known link to their "
+                "profile are read as soon as they turn up as partner or opponent of someone who is read. You can "
+                "stop it at any time and keep what was read.")
+
+
+def _collect_help(gid: int) -> None:
+    """How to bring in the match histories of the whole group with the browser script; the button makes
+    this group the choice on the page that script opens (`import_data._collect`) and opens the KNLTB site."""
+    def choose() -> None:
+        kit.save_prefs("collect", {**kit.load_prefs("collect", {"what": "update", "days": 4}), "what": f"group:{gid}"})
+        ui.navigate.to(metrics.OWN_DASHBOARD_URL, new_tab=True)
+
+    with ui.expansion("Import the matches of this whole group", icon="bookmark").classes("w-full ph-card").mark(
+            "collect-group"):
+        ui.markdown(COLLECT_HELP).classes("text-sm")
+        ui.button("Open profiel.knltb.nl for this group", icon="open_in_new", on_click=choose).props(
+            "unelevated rounded no-caps").mark("collect-group-open")
 
 
 def _roster(c: kit.Ctx, group: dict, rows: pd.DataFrame) -> pd.DataFrame:

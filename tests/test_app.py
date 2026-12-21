@@ -443,6 +443,64 @@ async def test_tournament_page_saved_as_one_file(filled_db, user: User):
     assert ".mht" in next(iter(user.find(marker="uploader").elements)).props["accept"].split(",")
 
 
+async def test_more_players_page_says_who_will_be_read(filled_db, category_page, user: User):
+    """Opened by the bookmark's "More players": update my players or a group, and the days setting."""
+    with db.session_scope(filled_db) as s:
+        importer.import_category(s, copy.deepcopy(category_page))
+    kit.refresh()
+    await user.open("/import?collect=1")
+    await user.should_see("Collect more players")
+    # imported a moment ago and 4 days is the default: nobody is left to check
+    await user.should_see("0 players to check")
+    await user.should_see("imported in the last 4 days")
+    days = next(iter(user.find(marker="collect-days").elements))
+    days.value = 0
+    days.handle_event_handlers = None
+    user.find(marker="collect-days").trigger("change")
+    await user.should_see("1 player to check: you first")
+    what = next(iter(user.find(marker="collect-what").elements))
+    assert any(str(v).startswith("Group: ") for v in what.options.values())
+    what.value = next(k for k in what.options if k.startswith("group:"))
+    await user.should_see("of this group to read")
+    await user.should_see("without a link to their profile yet")
+    await user.open("/import")
+    await user.should_not_see("Collect more players")
+
+
+async def test_file_with_many_seasons_is_summed_up(empty_db, user: User, history_html):
+    """A file from the browser script with many players and seasons: one line says what is in it."""
+    from conftest import main_of
+    main = main_of(history_html)
+    sections = "".join(
+        f'<section class="padel-app-season" data-season="Seizoen 2026-2027" data-partial="1" data-url="https://'
+        f'profiel.knltb.nl/profiel/003FAKE000000{i:02d}AAA/wedstrijdgeschiedenis?sport=Padel">'
+        + main.replace("Olaf Goudvink", f"Speler Nummer{i}").replace("(99000114)", f"(990002{i:02d})")
+        + "</section>" for i in range(1, 9))
+    file = ('<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="padel-app-export" content="1">'
+            '<meta name="padel-app-note" content="Update my players: 8 players read, 48 matches."></head><body>'
+            + sections + "</body></html>")
+    await user.open("/import")
+    upload = next(iter(user.find(kind=ui.upload).elements))
+    await upload.handle_uploads([ui.upload.SmallFileUpload("update.html", "text/html", file.encode())])
+    await user.should_see("8 seasons of 8 players: 48 new matches in 8 of them", retries=100)
+    await user.should_see("Update my players: 8 players read, 48 matches.")
+    await user.should_see("Speler Nummer3 · 2026 - 2027 · 6 matches (1 walkovers) · 6 new, 0 already in the database")
+    await user.should_not_see("Import anyway")              # read partly on purpose: nothing to confirm
+    user.find(marker="import-button").click()
+    await user.should_see("Imported 8 seasons", retries=200)
+    with db.session_scope(empty_db) as s:
+        assert s.query(db.Match).count() == 48 and s.query(db.Import).count() == 8
+
+
+async def test_scouting_offers_to_collect_the_group(filled_db, category_page, user: User):
+    with db.session_scope(filled_db) as s:
+        importer.import_category(s, copy.deepcopy(category_page))
+    kit.refresh()
+    await user.open("/scouting")
+    await user.should_see("Import the matches of this whole group")
+    await user.should_see(marker="collect-group-open")
+
+
 async def test_whatif_opens_with_the_players_in_the_url(filled_db, user: User):
     """A5: /whatif?a=..&b=.. (the links on Compare and Scouting) fills the four players in."""
     with db.session_scope(filled_db) as s:
