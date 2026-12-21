@@ -106,8 +106,9 @@
   };
 
   // Every page of the season on screen; with `cut` (a date) only down to the first page that has a match
-  // older than it: the app has the rest. `seen(cards)` is told about every page read.
-  async function allPages(s, label, tell, cut, seen) {
+  // older than it: the app has the rest. `seen(cards)` is told about every page read. With `enough` it
+  // also stops as soon as that says so (a targeted look found the players it was for).
+  async function allPages(s, label, tell, cut, seen, enough) {
     if (s.pastFirstPage()) {
       const before = s.signature();
       s.button('First Page').click();
@@ -121,7 +122,7 @@
     for (let page = 2; page < 100; page++) {
       const next = s.button('Next Page');
       if (!next || next.disabled) break;
-      if (old()) { partial = true; break; }
+      if (old() || (enough && enough())) { partial = true; break; }
       check();
       tell(`${label}: page ${page}…`);
       const before = s.signature();
@@ -149,8 +150,9 @@
 
   // One player's match history in `doc`: a <section> per season is added to `out` as soon as the season is
   // read. `plan` is what the app has of this player ({seasons: {season: 'done' | 'part'}, newest, last});
-  // without it every season is read in full.
-  async function collect(doc, plan, tell, out, seen = () => {}, limit = 0) {
+  // without it every season is read in full. `aim` ({until, enough}): a targeted look for links only, from
+  // the newest match down to the date `until`, and no further once `enough()` says the players are found.
+  async function collect(doc, plan, tell, out, seen = () => {}, limit = 0, aim = null) {
     const s = on(doc);
     tell('looking for the matches…');
     if (!s.signature()) await s.settled('', true);     // started before the page had loaded
@@ -172,7 +174,8 @@
     let matches = 0;
     for (const label of labels) {
       const key = seasonKey(label);
-      let cut = '';
+      let cut = aim ? aim.until : '';
+      if (aim && aim.enough()) break;
       if (plan && plan.seasons && plan.seasons[key] === 'done') {
         if (key !== plan.newest || !plan.last) continue;      // the app has it, and it is too old to change
         cut = new Date(Date.parse(plan.last) - OLDER_DAYS * 864e5).toISOString().slice(0, 10);
@@ -189,8 +192,12 @@
         await pause();
       }
       tell(`${label}: page 1…`);
-      const read = await allPages(s, label, tell, cut, seen);
+      const read = await allPages(s, label, tell, cut, seen, aim && aim.enough);
       matches += read.found.length;
+      if (aim) {
+        if (read.partial) break;          // down to the day they met (or found): older seasons are older still
+        continue;
+      }
       out.push(`<section class="padel-app-season" data-season="${attr(label)}" data-url="${attr(url)}"`
         + (read.partial ? ' data-partial="1"' : '') + `>${snapshot(doc, read.found)}</section>`);
     }
@@ -225,20 +232,118 @@
 
   // Opens the app's Import page in a new tab. That page says when it is ready (it may have to start up, or
   // ask you to sign in) and then gets the file. Only that tab, and only while it shows your own app.
+  let sendTo = '/import?from=knltb';    // the category run sends to the Scouting page
   function send() {
-    appTab = window.open(APP + '/import?from=knltb', '_blank');
+    appTab = window.open(APP + sendTo, '_blank');
     offer(appTab ? 'opening the app… If no matches show up there, come back here and send them again.'
       : 'the browser blocked the new tab. Allow pop-ups for this site and send again, or download the file.');
   }
 
-  function wrap(sections, title, note) {
+  function wrap(sections, title, note, pageTitle = 'Wedstrijdgeschiedenis | KNLTB') {
     const html = '<!DOCTYPE html>\n<!-- saved from url=' + location.href + ' -->\n'
       + '<html><head><meta charset="utf-8"><meta name="padel-app-export" content="1">'
       + (note ? '<meta name="padel-app-note" content="' + attr(note) + '">' : '')
       + '<link rel="canonical" href="' + location.href.split('?')[0] + '">'
-      + '<title>Wedstrijdgeschiedenis | KNLTB</title></head><body>' + sections.join('\n') + '</body></html>';
+      + '<title>' + attr(pageTitle) + '</title></head><body>' + sections.join('\n') + '</body></html>';
     const name = title + ' ' + new Date().toISOString().slice(0, 10);
     return { name: name.replace(/[^\p{L}\p{N} ._-]/gu, '') + '.html', html };
+  }
+
+  // ---- MijnKNLTB: the category page (see `category` below)
+  const TOURNEY = 'https://mijnknltb.toernooi.nl';
+  const calm = () => wait(opts.fast ? 0 : 400 + Math.random() * 400);
+  async function load(url) {
+    const r = await fetch(url, { credentials: 'same-origin' });
+    if (!r.ok) throw new Error('a page answered ' + r.status);
+    const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+    await calm();
+    return { doc, url: r.url };
+  }
+  const bare = el => { el.querySelectorAll('svg, img, script, style, iframe').forEach(x => x.remove()); return el; };
+  const links = (doc, re) => [...doc.querySelectorAll('a.page-nav__link')].map(a => a.getAttribute('href') || '')
+    .filter(h => re.test(h));
+  // the padel matches of a profile's tournament page: each match is under its category ("Onderdeel: Padel HD5")
+  function padelMatches(doc) {
+    const heads = [...doc.querySelectorAll('h4.module-divider')];
+    return [...doc.querySelectorAll('div.match')].filter(m => {
+      const before = heads.filter(h => h.compareDocumentPosition(m) & Node.DOCUMENT_POSITION_FOLLOWING);
+      return before.length && /^\s*Onderdeel:\s*Padel/i.test(before[before.length - 1].textContent);
+    }).map(m => bare(m.cloneNode(true)).outerHTML);
+  }
+  // one registered player: their page in the tournament links to their profile
+  async function played(link, name) {
+    const p = await load(link);
+    const a = p.doc.querySelector('.page-subhead a[href*="/player-profile/"]');
+    if (!a) return `<section class="padel-app-played" data-player="${attr(link)}" data-name="${attr(name)}"></section>`;
+    const base = new URL(a.getAttribute('href'), p.url).pathname.replace(/\/+$/, '');
+    const found = [];
+    const t = await load(base + '/tournaments');
+    found.push(...padelMatches(t.doc));
+    const years = links(t.doc, /\/tournaments\/\d{4}$/);
+    const shown = years.findIndex(h => t.doc.querySelector(`.page-nav__item--active a[href="${h}"]`));
+    const before = years[shown + 1];     // the page shows the newest year: the one before it too
+    if (before) found.push(...padelMatches((await load(before)).doc));
+    const l = await load(base + '/leagues');
+    for (const y of links(l.doc, /\/leagues\/\d{4}$/).slice(0, 2)) {
+      const d = (await load(y)).doc;
+      const theirs = [...d.querySelectorAll('a')].filter(x => /Wedstrijden van/i.test(x.textContent)
+        && [...((x.closest('.module--card') || d).querySelectorAll('.tag'))].some(g => /padel/i.test(g.textContent)));
+      for (const x of theirs) {
+        const m = (await load(new URL(x.getAttribute('href'), y.startsWith('http') ? y : TOURNEY + y).href)).doc;
+        found.push(...[...m.querySelectorAll('div.match')].map(e => bare(e.cloneNode(true)).outerHTML));
+      }
+    }
+    return `<section class="padel-app-played" data-player="${attr(link)}" data-name="${attr(name)}"`
+      + ` data-profile="${attr(base)}">${found.join('')}</section>`;
+  }
+
+  async function category() {
+    const table = [...document.querySelectorAll('table')]
+      .find(t => /^\s*Inschrijvingen/i.test((t.caption || {}).textContent || ''));
+    if (!table) {
+      return done('open the tournament, then Onderdelen and your category: the page with the list '
+        + 'Inschrijvingen. Start the bookmark there.');
+    }
+    const people = [...new Map([...table.querySelectorAll('tbody a[href]')]
+      .filter(a => /player/i.test(a.getAttribute('href')))
+      .map(a => [a.href, a.textContent.replace(/\s+/g, ' ').trim()])).entries()];
+    const page = bare(document.body.cloneNode(true));
+    page.querySelectorAll('#padel-app-box').forEach(x => x.remove());
+    page.querySelectorAll('a[href]').forEach(a => a.setAttribute('href', new URL(a.getAttribute('href'), location.href).href));
+    const sections = [`<section class="padel-app-category" data-url="${attr(location.href)}">${page.innerHTML}</section>`];
+    let awake = null;
+    try { awake = await navigator.wakeLock.request('screen'); } catch (err) { awake = null; }
+    stop.asked = false;
+    buttons([{ label: 'Stop and keep what was read', tap: () => { stop.asked = true; say('stopping after this player…'); } }]);
+    const failed = [];
+    let read = 0;
+    let fails = 0;
+    let problem = '';
+    for (const [link, name] of people) {
+      if (stop.asked) break;
+      say(`player ${read + failed.length + 1} of ${people.length} · ${name}…`);
+      try {
+        sections.push(await played(link, name));
+        read += 1;
+        fails = 0;
+      } catch (err) {
+        failed.push(name);
+        fails += 1;
+        if (fails >= 3) { problem = 'three players in a row could not be read (' + err.message + ')'; break; }
+      }
+    }
+    if (awake) awake.release();
+    sendTo = '/scouting?from=mijnknltb';
+    const parts = [`${people.length} registered player${people.length === 1 ? '' : 's'}, the matches of ${read} read`];
+    if (stop.asked && read + failed.length < people.length) parts.push('Stopped early');
+    if (problem) parts.push('Ended early: ' + problem);
+    if (failed.length) parts.push('Could not be read: ' + failed.join(', '));
+    const note = parts.join('. ') + '.';
+    window.padelAppResult = { mode: 'category', players: people.length, read, failed, problem, sections: sections.length };
+    delete box.dataset.busy;
+    const title = (document.title || 'Category').replace(/^\s*MijnKNLTB\s*-\s*/i, '');
+    file = wrap(sections, title, note, document.title || 'MijnKNLTB');
+    offer(note);
   }
 
   // ---- more players: the app says who (`job`), each is opened inside this page
@@ -271,6 +376,9 @@
     const usable = p => p && typeof p.name === 'string' && (p.id === '' || profileId.test(p.id || ''));
     const queue = (job.players || []).filter(usable);
     const recent = (job.recent || []).filter(usable);      // read a few days ago: only when stuck
+    // players who met someone in `find` (the app saw it on MijnKNLTB), each with the days they met
+    const via = (job.via || []).filter(b => b && profileId.test(b.id || '') && typeof b.name === 'string'
+      && Array.isArray(b.dates) && b.dates.length && Array.isArray(b.for));
     const wanted = new Map((job.find || []).filter(p => p && p.name).map(p => [nameKey(p.name), p]));
     const known = new Set([...queue, ...recent].map(p => p.id));
     const met = new Map();      // profile id -> {id, name, n}: the others on the pages read, for the wider search
@@ -307,6 +415,7 @@
     let read = 0;
     let fails = 0;
     let bridged = 0;            // players read in the wider search
+    let aimed = 0;              // players read because they met someone without a link (`via`)
     let dry = 0;                // of them, in a row without finding a group player
     let current = null;         // 'group' or 'bridge': who was being read when it stopped
     let partly = false;         // stopped inside a player: the seasons read whole are kept
@@ -318,6 +427,20 @@
       for (;;) {
         let p = queue.shift();
         let bridge = false;
+        let aim = null;
+        let aimFor = [];
+        while (!p && wanted.size && via.length) {
+          const b = via.shift();
+          aimFor = b.for.filter(n => wanted.has(nameKey(n)));
+          if (!aimFor.length || known.has(b.id)) continue;
+          known.add(b.id);
+          readNames.add(nameKey(b.name));
+          const keys = aimFor.map(nameKey);
+          const oldest = [...b.dates].sort()[0];
+          aim = { until: new Date(Date.parse(oldest) - OLDER_DAYS * 864e5).toISOString().slice(0, 10),
+            enough: () => !keys.some(k => wanted.has(k)) };
+          p = { id: b.id, name: b.name };
+        }
         if (!p && wanted.size && recent.length) p = recent.shift();
         if (!p && wanted.size && bridged < BRIDGE_MAX && dry < BRIDGE_DRY) {
           const next = [...met.values()].sort((x, y) => y.n - x.n || x.name.localeCompare(y.name))[0];
@@ -331,16 +454,21 @@
         }
         if (!p) break;
         check();
-        current = bridge ? 'bridge' : 'group';
+        current = bridge || aim ? 'bridge' : 'group';
         const left = queue.length;
-        const tell = bridge
+        const tell = aim
+          ? text => { if (!stop.asked) say(`${job.label}: looking for ${aimFor.join(', ')} via ${p.name}, who played them · ${text}`); }
+          : bridge
           ? text => { if (!stop.asked) say(`${job.label}: looking further for ${wanted.size} player${wanted.size === 1 ? '' : 's'} without a link · via ${p.name} (${bridged + 1}) · ${text}`); }
           : text => { if (!stop.asked) say(`${job.label}: player ${read + failed.length + 1} of ${read + failed.length + 1 + left} · ${p.name} · ${text}`); };
         const had = out.length;
         const missing = wanted.size;
         try {
           tell('opening…');
-          if (bridge) {
+          if (aim) {
+            aimed += 1;
+            await collect(await open(frame, p), null, tell, [], seenWith(1), 0, aim);
+          } else if (bridge) {
             bridged += 1;
             await collect(await open(frame, p), null, tell, [], seenWith(1), BRIDGE_SEASONS);
           } else {
@@ -351,7 +479,7 @@
         } catch (err) {
           partly = !bridge && err instanceof Halt && out.length > had;
           if (err instanceof Halt) throw err;
-          if (!bridge) failed.push(p.name);
+          if (!bridge && !aim) failed.push(p.name);
           fails += 1;
           if (fails >= 3) throw new Error('three players in a row could not be read (' + err.message + ')');
         }
@@ -371,10 +499,11 @@
     if (stop.asked) parts.push('Stopped early' + (unread ? `, ${unread} not read` : ''));
     if (problem) parts.push('Ended early: ' + problem);
     if (failed.length) parts.push('Could not be read: ' + failed.join(', '));
-    if (bridged) parts.push('To find links, ' + (bridged === 1 ? '1 partner or opponent was' : `${bridged} partners and opponents were`) + ' looked at too (not imported)');
+    const looked = bridged + aimed;
+    if (looked) parts.push('To find links, ' + (looked === 1 ? '1 partner or opponent was' : `${looked} partners and opponents were`) + ' looked at too (not imported)');
     if (wanted.size) parts.push('No link found for: ' + [...wanted.values()].map(p => p.name).join(', '));
     const note = parts.join('. ') + '.';
-    window.padelAppResult = { mode: job.mode, players: read, matches, sections: out.length, failed, bridged,
+    window.padelAppResult = { mode: job.mode, players: read, matches, sections: out.length, failed, bridged, aimed,
       notFound: [...wanted.values()].map(p => p.name), stopped: stop.asked, problem };
     if (!out.length) return done(note + ' Nothing to send.');
     file = wrap(out, 'Padel ' + String(job.label || 'players'), note);
@@ -397,7 +526,8 @@
     if (e.origin !== APP || !e.data || !document.body.contains(box)) return;
     if (appTab && e.source === appTab && e.data.padelApp === 'ready' && file) {
       appTab.postMessage({ padelApp: 'matches', name: file.name, html: file.html }, APP);
-      offer('sent. Check the matches in the app and tap Import there.');
+      offer(sendTo.startsWith('/scouting') ? 'sent. The app makes the group of it on its Scouting page.'
+        : 'sent. Check the matches in the app and tap Import there.');
     }
     if (jobTab && e.source === jobTab && e.data.padelApp === 'job' && e.data.job && !running) {
       running = true;
@@ -407,6 +537,17 @@
       try { await many(e.data.job); } finally { running = false; if (awake) awake.release(); }
     }
   });
+
+  // ---- MijnKNLTB (the tournament site): the page of one tournament category, with the list Inschrijvingen.
+  // It brings that list to the Scouting page together with, for every registered player, the padel
+  // matches on their MijnKNLTB profile (tournaments of the newest two years, padel leagues of the newest two
+  // seasons): who they played with and against, and when. No ratings: the app uses it to find them in its
+  // data, or on profiel.knltb.nl through the people they played. These pages are read as plain page loads
+  // of this site, one after the other at a calm pace, without clicking anything.
+  if (location.origin === TOURNEY) {
+    await category();
+    return;
+  }
 
   if (opts.job) {             // a job given with the options (the console, a test): no need to ask the app
     running = true;

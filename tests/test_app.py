@@ -13,7 +13,7 @@ import pytest
 from nicegui import ui
 from nicegui.testing import User
 
-from padel import db, importer, metrics
+from padel import db, importer, metrics, parser
 from padel import ui as kit
 from padel.core import theme
 
@@ -516,6 +516,39 @@ async def test_tournament_page_saved_as_one_file(filled_db, user: User):
     await user.should_see("players in 17 teams", retries=100)
     await user.open("/import")
     assert ".mht" in next(iter(user.find(marker="uploader").elements)).props["accept"].split(",")
+
+
+async def test_tournament_page_from_the_bookmark_brings_what_the_players_played(filled_db, user: User):
+    """The bookmark on a MijnKNLTB category page sends the list with the players' matches to Scouting."""
+    from conftest import FIXTURE
+    await user.open("/scouting?from=mijnknltb")
+    await user.should_see("New group from a tournament page")
+    upload = next(iter(user.find(marker="tournament-upload").elements))
+    html = (FIXTURE.parent / "made_up_category_bundle.html").read_bytes()
+    await upload.handle_uploads([ui.upload.SmallFileUpload("hd5.html", "text/html", html)])
+    await user.should_see("From MijnKNLTB: 5 padel matches of 2 of them, to find them by. Stopped early.",
+                          retries=100)
+    await user.should_see("Registered teams")
+    with db.session_scope(filled_db) as s:
+        rows = s.query(db.GroupRoster).filter(db.GroupRoster.played.isnot(None)).all()
+        assert sorted(r.name for r in rows) == ["Pepijn Merelveld", "Siebe Oude merelveld", "Teunis van Dennenappel"]
+
+
+async def test_more_players_page_looks_first_at_people_a_new_player_played(mixed_db, user: User):
+    """A registered player nobody has a link for, who played someone with a link (read with the bookmark on
+    MijnKNLTB): the run on profiel.knltb.nl looks at that person first."""
+    from conftest import FIXTURE
+    page = parser.parse_category_page((FIXTURE.parent / "made_up_category_bundle.html").read_bytes())
+    with db.session_scope(mixed_db) as s:
+        gid = importer.import_category(s, page)
+        siebe = s.query(db.GroupRoster).filter_by(group_id=gid, name="Siebe Oude merelveld").one()
+        siebe.played = ('[{"d":"2026-12-02","p":["Gijs Boomklever"],"o":["Boaz Ten Tapuit","Ruben te Rietgors"],'
+                        '"m":[],"l":0}]')
+    kit.refresh()
+    kit.save_prefs("collect", {"what": f"group:{gid}", "days": 0})
+    await user.open("/import?collect=1")
+    await user.should_see("of this group to read")
+    await user.should_see("the app knows people they played")
 
 
 async def test_more_players_page_says_who_will_be_read(filled_db, category_page, user: User):

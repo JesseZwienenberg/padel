@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 from conftest import FIXTURE
-from padel import db, importer, metrics, parser
+from padel import browser, db, importer, metrics, parser
 
 BUNDLE = FIXTURE.parent / "made_up_category_bundle.html"
 T = "00000029-0000-4000-8000-000000000000"
@@ -163,3 +163,20 @@ def test_group_job_passes_on_the_bridges_for_players_it_looks_for(bundle):
     assert [b["name"] for b in job["via"]] == ["Gijs Boomklever", "Pepijn Merelveld", "Bram Wulpenveld"]
     assert job["skipped"]["via"] == 1 and job["find"][0]["name"] == "Siebe Oude merelveld"
     assert metrics.group_job("HD5", [], [])["via"] == []
+
+
+# ------------------------------------------------------------------ the browser script
+
+def test_receiver_listens_to_the_site_it_is_for():
+    assert "const SITE = 'https://profiel.knltb.nl';" in browser.receiver(7)
+    tournament = browser.receiver(7, browser.TOURNAMENT_SITE)
+    assert "const SITE = 'https://mijnknltb.toernooi.nl';" in tournament and "profiel" not in tournament.split("(() =>")[1]
+    with pytest.raises(ValueError):
+        browser.receiver(7, "https://example.com")
+
+
+def test_script_reads_the_category_page_and_sends_it_to_scouting():
+    code = browser.script("https://padel.example")
+    assert "const TOURNEY = 'https://mijnknltb.toernooi.nl';" in code
+    assert "'/scouting?from=mijnknltb'" in code and "padel-app-played" in code and "padel-app-category" in code
+    assert "job.via" in code

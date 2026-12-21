@@ -1,7 +1,7 @@
 """The browser script that collects a whole match history (every season, every page) and brings it here.
 
-It runs in the user's own browser on profiel.knltb.nl, so the app itself still never contacts that
-site. The Import page offers it to copy, as a bookmark or as plain script. Its button "Send to padel
+It runs in the user's own browser on profiel.knltb.nl (and on a MijnKNLTB tournament category page, for
+the Scouting page), so the app itself still never contacts those sites. The Import page offers it to copy, as a bookmark or as plain script. Its button "Send to padel
 app" opens the Import page (`/import?from=knltb`), where `receiver` takes the matches.
 
 The bookmark is a short loader (`loader`): Chrome on Android runs a bookmark from the address bar, but
@@ -63,7 +63,15 @@ def loader(app_url: str = "", commit: str | None = None) -> str:
             "document.body.append(s);})();")
 
 
-def receiver(uploader_id: int) -> str:
-    """The script for the Import page that takes the matches from the MijnKNLTB tab that opened it
-    and gives them to the uploader element with this id."""
-    return RECEIVER_FILE.read_text(encoding="utf-8").replace("UPLOADER_ID", str(int(uploader_id)), 1)
+HISTORY_SITE = "https://profiel.knltb.nl"
+TOURNAMENT_SITE = "https://mijnknltb.toernooi.nl"
+
+
+def receiver(uploader_id: int, site: str = HISTORY_SITE) -> str:
+    """The script for an upload page that takes the file from the KNLTB tab that opened it (profiel.knltb.nl
+    for the Import page, MijnKNLTB for a tournament category on the Scouting page) and gives it to the
+    uploader element with this id."""
+    if site not in (HISTORY_SITE, TOURNAMENT_SITE):
+        raise ValueError(f"not a KNLTB site: {site}")
+    text = RECEIVER_FILE.read_text(encoding="utf-8").replace("UPLOADER_ID", str(int(uploader_id)), 1)
+    return text.replace(f"const SITE = '{HISTORY_SITE}';", f"const SITE = '{site}';", 1)

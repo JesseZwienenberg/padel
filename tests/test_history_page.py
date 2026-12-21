@@ -606,7 +606,8 @@ def test_the_loaded_script_takes_the_address_from_the_bookmark():
     from padel import browser
     s = browser.script()
     assert "const APP = '' || (window.padelAppOptions || {}).app || '';" in s
-    assert "window.open(APP + '/import?from=knltb'" in s            # sends only to that address
+    assert "window.open(APP + sendTo" in s                           # sends only to that address:
+    assert set(re.findall(r"sendTo = '([^']*)'", s)) == {"/import?from=knltb", "/scouting?from=mijnknltb"}
 
 
 def relative_links(html: bytes) -> str:

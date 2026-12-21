@@ -4,7 +4,7 @@ from __future__ import annotations
 import pandas as pd
 from nicegui import run, ui
 
-from padel import db, importer, metrics, parser
+from padel import browser, db, importer, metrics, parser
 from padel import ui as kit
 from padel.core import theme
 
@@ -20,9 +20,12 @@ ROSTER_LABELS = {"team": "Team", "seed": "Seed", "player": "Player", "club": "Cl
 ROSTER_FORMATS = {"team": "int", "seed": "int", "rating_listed": "f4", "rating_now": "f4", "matches": "int",
                   "imported_at": "date", "last_match": "date", "page_url": None}
 TOURNAMENT_HELP = ("On MijnKNLTB open the tournament, go to **Onderdelen** and click your category: the page with "
-                   "the list **Inschrijvingen**. Save it (Ctrl+S, or save the page from the browser menu on a phone) and upload it here. The list is there before "
-                   "the schedule is; when more teams register, save the page again and upload it: the group is "
-                   "updated.")
+                   "the list **Inschrijvingen**. Start the bookmark from the Import page (psave) there and tap **Send "
+                   "to padel app**: it brings the list, and for every registered player the matches on their "
+                   "MijnKNLTB profile (who they played with and against, and when), so the app can find them in your "
+                   "data or on profiel.knltb.nl through the people they played. Or save the page (Ctrl+S, or save "
+                   "the page from the browser menu on a phone) and upload it here. The list is there before the "
+                   "schedule is; when more teams register, do it again: the group is updated.")
 
 
 def render() -> None:
@@ -37,6 +40,8 @@ def render() -> None:
 
 def _scouting() -> None:
     state = kit.load_prefs("scouting", {"group": None, "partner": None})
+    from_site = kit.query("from") == "mijnknltb"     # opened by the bookmark's "Send to padel app" on MijnKNLTB
+    refs: dict = {}
 
     def remember() -> None:
         kit.save_prefs("scouting", {"group": state["group"], "partner": state["partner"]})
@@ -57,7 +62,8 @@ def _scouting() -> None:
         select_group(gid)
 
     async def tournament_page(e) -> None:
-        page = await run.io_bound(parser.parse_category_page, await e.file.read())
+        data = await e.file.read()
+        page = await run.io_bound(parser.parse_category_page, data)
         e.sender.reset()
         if not page.ok:
             ui.notify(" ".join(page.errors) or "No registered players on this page.", type="warning",
@@ -66,8 +72,15 @@ def _scouting() -> None:
         with db.session_scope() as s:
             gid = importer.import_category(s, page)
         kit.refresh()
-        ui.notify(f"{importer.category_group_name(page)}: {len(page.players)} players in "
-                  f"{len(page.entries)} teams.", type="positive")
+        read = [h for h in page.played.values() if h.matches]
+        n = sum(len(h.matches) for h in read)
+        note = parser.export_note(data) if page.played else None
+        trouble = note.split(". ", 1)[1] if note and ". " in note else ""     # who could not be read, stopped
+        ui.notify(f"{importer.category_group_name(page)}: {len(page.players)} players in {len(page.entries)} teams."
+                  + (f" From MijnKNLTB: {n} padel match{'es' if n != 1 else ''} of {len(read)} of them, to find "
+                     "them by." if page.played else "")
+                  + (f" {trouble}" if trouble else ""),
+                  type="positive", multi_line=True, timeout=10000 if page.played else 5000)
         select_group(gid)
 
     def set_members(gid: int, ids) -> None:
@@ -93,11 +106,12 @@ def _scouting() -> None:
                 "group-name")
             ui.button("Add group", icon="add", on_click=lambda: new_group(name)).props(
                 "unelevated rounded no-caps").mark("group-add")
-        with ui.expansion("New group from a saved tournament page", icon="upload_file",
-                          value=not groups).classes("w-full ph-card"):
+        with ui.expansion("New group from a tournament page", icon="upload_file",
+                          value=not groups or from_site).classes("w-full ph-card"):
             ui.markdown(TOURNAMENT_HELP).classes("ph-muted text-sm")
-            ui.upload(label="Saved category page (.html, .mht)", auto_upload=True, on_upload=tournament_page,
-                      on_rejected=kit.upload_refused, max_file_size=20_000_000).props(
+            refs["upload"] = ui.upload(label="Saved category page (.html, .mht)", auto_upload=True,
+                                       on_upload=tournament_page, on_rejected=kit.upload_refused,
+                                       max_file_size=20_000_000).props(
                 f'accept="{kit.SAVED_PAGES}" flat color=secondary').mark(
                 "tournament-upload")
         if not groups:
@@ -165,6 +179,8 @@ def _scouting() -> None:
         _pairs(c, members, state, remember, roster)
 
     body()
+    if from_site and "upload" in refs:     # the category page sent by the bookmark goes to the uploader
+        ui.run_javascript(browser.receiver(refs["upload"].id, browser.TOURNAMENT_SITE))
 
 
 def _player_rows(c: kit.Ctx, members: list[int]) -> pd.DataFrame:
@@ -179,9 +195,10 @@ def _player_rows(c: kit.Ctx, members: list[int]) -> pd.DataFrame:
 COLLECT_HELP = ("The bookmark from the Import page can read the match histories of this whole group in one go. "
                 "Tap the button, start the bookmark (psave) on the KNLTB page that opens, tap **More players** "
                 "there and then **Start**: this group is chosen already. Players without a known link to their "
-                "profile are read as soon as they turn up as partner or opponent of someone who is read; when nobody "
-                "else is left, it also looks at the partners and opponents it met, to find them. You can stop it "
-                "at any time and keep what was read.")
+                "profile are read as soon as they turn up as partner or opponent of someone who is read. When the "
+                "tournament page came in with the bookmark, it first looks at the people they played (only down to "
+                "the day they met); when nobody else is left, it also looks at the partners and opponents it met, "
+                "to find them. You can stop it at any time and keep what was read.")
 
 
 def _collect_help(gid: int) -> None:
