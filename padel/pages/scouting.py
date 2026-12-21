@@ -109,9 +109,9 @@ def _scouting() -> None:
         members = [m for m in group["members"] if m in labels]
 
         # ---- who is in it
-        ui.select(labels, value=members, label=f"Players in '{group['name']}'", multiple=True, with_input=True,
-                  on_change=lambda e: set_members(gid, e.value or [])).props(
-            "outlined dense use-chips options-dense").classes("w-full").mark("group-members")
+        kit.grey_others(ui.select(labels, value=members, label=f"Players in '{group['name']}'", multiple=True,
+                                  with_input=True, on_change=lambda e: set_members(gid, e.value or [])).props(
+            "outlined dense use-chips options-dense").classes("w-full").mark("group-members"))
         with ui.expansion("Add players by pasting names", icon="content_paste").classes("w-full ph-card"):
             ui.label("Paste the player list of a tournament: one name per line, or separated by ' / ' or "
                      "commas. Players that are in the database are added; the others are listed, so you know "
@@ -327,6 +327,7 @@ def _pairs(c: kit.Ctx, members: list[int], state: dict, remember, roster: pd.Dat
         remember()
         table.refresh()
 
-    ui.select(partners, value=picked["partner"], label="My partner", with_input=True, on_change=set_partner).props(
-        "outlined dense options-dense").style("max-width:380px").classes("w-full").mark("my-partner")
+    kit.grey_others(ui.select(partners, value=picked["partner"], label="My partner", with_input=True,
+                              on_change=set_partner).props(
+        "outlined dense options-dense").style("max-width:380px").classes("w-full").mark("my-partner"))
     table()

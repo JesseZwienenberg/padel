@@ -287,7 +287,7 @@ def _collect(c: kit.Ctx) -> None:
     of them is imported already) goes to the profiel.knltb.nl tab that opened this page, and only to it."""
     prefs = kit.load_prefs("collect", {"what": "update", "days": 4})
     groups = c.groups or {}
-    options = {"update": "Update my players: new matches of everyone I imported before"}
+    options = {"update": "Update my players: new matches of my players I imported before"}
     options.update({f"group:{gid}": f"Group: {g['name']}" for gid, g in groups.items()})
     state = {"what": prefs["what"] if prefs["what"] in options else "update", "days": max(0, int(prefs["days"]))}
 
@@ -295,7 +295,8 @@ def _collect(c: kit.Ctx) -> None:
         if state["what"] == "update":
             ids = list(dict.fromkeys(c.seasons["player_id"])) if len(c.seasons) else []
             return metrics.update_job(metrics.collect_entries(
-                ids, c.seasons, c.imports, c.raw, c.orders, c.players, c.me_id, state["days"]))
+                ids, c.seasons, c.imports, c.raw, c.orders, c.players, c.me_id, state["days"]),
+                c.mine if c.me_id is not None else None)
         g = groups[int(state["what"].split(":")[1])]
         unknown = [r["name"] for r, pid in zip(g["roster"], g.get("roster_ids") or []) if pid is None]
         return metrics.group_job(g["name"], metrics.collect_entries(
@@ -305,9 +306,12 @@ def _collect(c: kit.Ctx) -> None:
         n, skipped, days = len(j["players"]), j["skipped"], state["days"]
         last = f"imported in the last {days} day{'s' if days != 1 else ''}"
         if j["mode"] == "update":
-            return (f"{n} player{'s' if n != 1 else ''} to check: you first, then the ones you meet most. Of each, "
+            return (f"{n} of your players to check: you first, then the ones you meet most. Of each, "
                     "only the pages that can hold new matches are read."
                     + (f" Left out: {skipped['recent']} {last}." if skipped["recent"] else "")
+                    + (f" Not checked: {skipped['not_mine']} imported player{'s' if skipped['not_mine'] != 1 else ''} "
+                       "who are not among your players (add one with the star on their Dashboard)."
+                       if skipped["not_mine"] else "")
                     + (f" {skipped['no_link']} without a known link to their profile cannot be read."
                        if skipped["no_link"] else ""))
         return (f"{n} player{'s' if n != 1 else ''} of this group to read."

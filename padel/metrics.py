@@ -1686,16 +1686,18 @@ def _job_player(e: dict) -> dict:
     return {k: e[k] for k in _JOB_FIELDS}
 
 
-def update_job(entries: list[dict]) -> dict:
-    """The job "look for new matches of everyone I imported before": the players with an own imported
-    page and a known link, without the ones imported in the last days. "skipped": {"recent", "no_link"}
-    counts, for the page that hands the job over."""
-    own = [e for e in entries if e["seasons"]]
+def update_job(entries: list[dict], mine=None) -> dict:
+    """The job "look for new matches of my players": the players with an own imported page and a known
+    link, without the ones imported in the last days and, given `mine` (`my_players`), without the ones
+    outside it. "skipped": {"recent", "no_link", "not_mine"} counts, for the page that hands the job over."""
+    imported = [e for e in entries if e["seasons"]]
+    own = [e for e in imported if mine is None or e["player_id"] in mine]
     todo = [e for e in own if not e["recent"] and e["id"] is not None]
     return {"mode": "update", "label": "Update my players", "players": [_job_player(e) for e in todo],
             "recent": [], "find": [],
             "skipped": {"recent": sum(1 for e in own if e["recent"]),
-                        "no_link": sum(1 for e in own if not e["recent"] and e["id"] is None)}}
+                        "no_link": sum(1 for e in own if not e["recent"] and e["id"] is None),
+                        "not_mine": len(imported) - len(own)}}
 
 
 def group_job(name: str, entries: list[dict], unknown_names: list[str]) -> dict:
@@ -1711,6 +1713,21 @@ def group_job(name: str, entries: list[dict], unknown_names: list[str]) -> dict:
     return {"mode": "group", "label": name, "players": [_job_player(e) for e in linked if not e["recent"]],
             "recent": [_job_player(e) for e in linked if e["recent"]], "find": find,
             "skipped": {"recent": sum(1 for e in linked if e["recent"]), "no_link": len(find)}}
+
+
+def my_players(raw: pd.DataFrame, me_id, extra=()) -> set[int]:
+    """The players you care about: everyone who played a match with you (partner or opponent), you, and
+    the ones you added yourself (`extra`)."""
+    out = {int(p) for p in extra}
+    if me_id is None:
+        return out
+    out.add(int(me_id))
+    if len(raw):
+        slots = [f"{s}_id" for s in ("t1p1", "t1p2", "t2p1", "t2p2")]
+        played = raw[~raw["walkover"].astype(bool)]
+        with_me = played[(played[slots] == me_id).any(axis=1)]
+        out |= {int(p) for p in pd.unique(with_me[slots].values.ravel()) if pd.notna(p)}
+    return out
 
 
 def stale_pages(fresh: pd.DataFrame) -> pd.DataFrame:

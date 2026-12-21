@@ -166,6 +166,9 @@ html, body {{ background:{BG}; color:var(--ph-ink);
 /* a player's name in a table: a link to that player, quiet until hovered */
 a.ph-link {{ color:inherit; text-decoration:none; border-bottom:1px dotted rgba(255,255,255,.22); }}
 a.ph-link:hover {{ color:{ACCENT}; border-bottom-color:{ACCENT}; }}
+/* a player outside "my players" (kit.who): grey, and as a link without its underline until touched */
+.ph-other, a.ph-link.ph-other {{ color:{MUTED}; border-bottom-color:transparent; }}
+a.ph-link.ph-other:hover {{ color:{ACCENT}; border-bottom-color:{ACCENT}; }}
 
 @media (max-width: 1250px) {{
   .ph-nav-wide {{ display:none; }} .ph-nav-narrow {{ display:flex; }}

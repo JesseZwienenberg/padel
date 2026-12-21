@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from nicegui import ui
 
-from padel import metrics
+from padel import db, metrics
 from padel import ui as kit
 from padel.core import theme
 
@@ -29,7 +29,10 @@ def render() -> None:
 def _body(c: kit.Ctx, pid: int, t) -> None:
     player = c.players[c.players["player_id"] == pid].iloc[0]
     with ui.row().classes("items-center gap-3 w-full").style("flex-wrap:wrap"):
-        ui.label(player["name"]).classes("ph-display text-2xl").mark("player-name")
+        with ui.row().classes("items-center gap-2 no-wrap"):
+            ui.label(player["name"]).classes("ph-display text-2xl " + kit.who(pid)).mark("player-name")
+            if c.me_id is not None and pid != c.me_id:
+                _star(c, pid)
         # all their matches on the KNLTB site (you open it; the app never contacts it). Unknown profile: no link
         url = metrics.rating_page_url(player.get("profile_id"), c.me_id is not None and pid == c.me_id)
         if url:
@@ -107,3 +110,22 @@ def _body(c: kit.Ctx, pid: int, t) -> None:
               ["date", "result", "sets", "partner", "opponents", "expected", "gain", "rating_after",
                "team_perf_rating"])
     ui.link("All matches in the explorer", "/matches").classes("ph-link text-sm")
+
+
+def _star(c, pid: int) -> None:
+    """In my players or not (`Ctx.mine`). Someone I played with is in it anyway: a filled star. Anyone else
+    gets an outline star to add them, filled once added (tap again to remove)."""
+    if pid in c.mine and pid not in c.added:
+        ui.icon("star", size="22px").style(f"color:{theme.ACCENT}").tooltip(
+            "One of your players: you played together").mark("my-player-star")
+        return
+    added = pid in c.added
+
+    def toggle() -> None:
+        with db.session_scope() as s:
+            db.set_player_added(s, pid, not added)
+        kit.refresh()
+        ui.navigate.reload()
+    ui.button(icon="star" if added else "star_outline", color=None, on_click=toggle).props(
+        "flat round dense").style(f"color:{theme.ACCENT if added else theme.MUTED}").tooltip(
+        "One of your players (added by you): tap to remove" if added else "Add to your players").mark("my-player-star")

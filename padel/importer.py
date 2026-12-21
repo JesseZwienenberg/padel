@@ -848,6 +848,9 @@ def merge_players(session: Session, keep_id: int, drop_id: int) -> dict:
         session.delete(gm)
     if db.get_me_id(session) == drop.id:
         db.set_setting(session, "me_player_id", keep.id)
+    if drop.id in db.get_added_players(session):        # added to "my players": the kept one is now
+        db.set_player_added(session, drop.id, False)
+        db.set_player_added(session, keep.id, True)
     session.flush()
     session.delete(drop)
     session.flush()
