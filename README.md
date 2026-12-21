@@ -137,8 +137,12 @@ for the browser console on a PC. The app itself still never contacts the KNLTB s
   often in your matches. Of each player only the pages that can hold new matches are read: the newest season
   from the top down to the last match the app has, and seasons the app does not have yet.
 - *A group* from Scouting (its page has a button that chooses the group for you): every player of the group.
-  A player whose profile link the app does not know yet (a tournament page does not give it) is read as soon
-  as they turn up as partner or opponent on a page that is read.
+  A player whose profile link the app does not know yet (a tournament page does not give it, and
+  profiel.knltb.nl has no search: a link is only found next to a name in someone's match history) is read as
+  soon as they turn up as partner or opponent on a page that is read. When no group player is left to read
+  and some are still missing, it looks further: it reads the newest two seasons of the partners and
+  opponents it met, the ones met most often first, only to find links (their matches are not imported). It
+  gives up after 40 of them, or after 15 in a row that found nobody; Stop ends it sooner.
 
 "Leave out players imported in the last … days" (4 at first) skips whoever you brought in recently; 0 reads
 everyone. In a group those players are still read when the others bring no new links. Tap **Start**, go back to

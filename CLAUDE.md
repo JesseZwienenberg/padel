@@ -241,6 +241,12 @@ loader in `db.py` → use it.
   progress: **a season is in the file whole, or down to the cut-off, or not at all**, otherwise a later
   update would stop above the gap. Group players without a link (`find`) are matched by name to the links on
   every page read; players imported in the last days (`recent`) are only read when that brings nothing new.
+  Then **the wider search**: the partners and opponents met on the pages read (`met`, weighted 3 on a group
+  player's page, 1 on a wider-search page) are read, most met first, newest `BRIDGE_SEASONS` (2) seasons
+  only, into a scratch list: they only feed links, their matches are not in the file (they would become
+  "imported" players and join every update). It stops at `BRIDGE_MAX` (40) or after `BRIDGE_DRY` (15) in a
+  row without a find; `padelAppOptions.bridgeMax` / `bridgeDry` lower them for tests. profiel.knltb.nl has
+  no player search and the tournament site never links to it: a match history is the only place a link is.
   The file has one `<section>` per player and season with its own `data-url` (`parser.parse_file`), and a
   `padel-app-note` meta the Import page shows (`parser.export_note`). `padelAppOptions.job` starts a job
   without the app (console, tests).

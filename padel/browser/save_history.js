@@ -4,8 +4,9 @@
 // More players: the button "More players" opens your padel app, where you choose "update my players" or a
 // group; the app tells this script who to read and what it already has. The script then opens each player's
 // match history inside this page, one after the other, and reads only what can be new: the newest season
-// from the top down to the last match the app has, and seasons the app does not have. "Stop" ends it early
-// and keeps every season read so far.
+// from the top down to the last match the app has, and seasons the app does not have. Group players without
+// a known link are found on the pages read, if need be by looking at their partners and opponents too.
+// "Stop" ends it early and keeps every season read so far.
 // At the end it offers two buttons: send the matches to your own padel app (its Import page opens with
 // them), or download them as one .html file to upload there.
 // It only reads what the pages show and does not use your login itself. Nothing leaves the page until you
@@ -149,7 +150,7 @@
   // One player's match history in `doc`: a <section> per season is added to `out` as soon as the season is
   // read. `plan` is what the app has of this player ({seasons: {season: 'done' | 'part'}, newest, last});
   // without it every season is read in full.
-  async function collect(doc, plan, tell, out, seen = () => {}) {
+  async function collect(doc, plan, tell, out, seen = () => {}, limit = 0) {
     const s = on(doc);
     tell('looking for the matches…');
     if (!s.signature()) await s.settled('', true);     // started before the page had loaded
@@ -165,6 +166,7 @@
     }
     const start = s.activeSeason();
     const labels = s.seasonButtons().map(b => b.textContent.trim());
+    if (limit) labels.splice(limit);                    // the newest ones: the list starts with them
     if (!labels.length && start) labels.push(start);
     const url = doc.location.href;
     let matches = 0;
@@ -257,22 +259,41 @@
     throw new Error('the match history did not open (signed out?)');
   }
 
+  // The wider search: when no group player is left to read and some still have no link, the partners and
+  // opponents met on the pages read so far are read too, the ones met most first (met on a group player's
+  // page counts more). Only their newest seasons, and only to find links: their matches are not kept.
+  // It ends when everyone is found, after BRIDGE_MAX such players, or after BRIDGE_DRY in a row found nobody.
+  const BRIDGE_MAX = opts.bridgeMax || 40;
+  const BRIDGE_DRY = opts.bridgeDry || 15;
+  const BRIDGE_SEASONS = 2;
+
   async function many(job) {
     const usable = p => p && typeof p.name === 'string' && (p.id === '' || profileId.test(p.id || ''));
     const queue = (job.players || []).filter(usable);
     const recent = (job.recent || []).filter(usable);      // read a few days ago: only when stuck
     const wanted = new Map((job.find || []).filter(p => p && p.name).map(p => [nameKey(p.name), p]));
     const known = new Set([...queue, ...recent].map(p => p.id));
+    const met = new Map();      // profile id -> {id, name, n}: the others on the pages read, for the wider search
+    // the players read already, by name too: you are read by your own page's address, without your id
+    const readNames = new Set([...queue, ...recent].map(p => nameKey(p.name)));
     // a player the app has no link for turns up as partner or opponent on a page: now there is one
-    const seen = cards => {
+    const seenWith = weight => cards => {
       if (!wanted.size) return;
       for (const card of cards) {
         for (const a of card.querySelectorAll('a[href*="/profiel/"]')) {
           const m = (a.getAttribute('href') || '').match(/\/profiel\/([A-Za-z0-9]{15,18})(?![A-Za-z0-9])/);
-          const p = wanted.get(nameKey(a.textContent));
-          if (!m || !p) continue;
-          wanted.delete(nameKey(a.textContent));
-          if (!known.has(m[1])) { known.add(m[1]); queue.push({ ...p, id: m[1] }); }
+          if (!m) continue;
+          const name = a.textContent.replace(/\s+/g, ' ').trim();
+          const p = wanted.get(nameKey(name));
+          if (p) {
+            wanted.delete(nameKey(name));
+            met.delete(m[1]);
+            if (!known.has(m[1])) { known.add(m[1]); readNames.add(nameKey(name)); queue.push({ ...p, id: m[1] }); }
+          } else if (!known.has(m[1]) && !readNames.has(nameKey(name))) {
+            const x = met.get(m[1]) || { id: m[1], name, n: 0 };
+            x.n += weight;
+            met.set(m[1], x);
+          }
         }
       }
     };
@@ -285,6 +306,9 @@
     const failed = [];
     let read = 0;
     let fails = 0;
+    let bridged = 0;            // players read in the wider search
+    let dry = 0;                // of them, in a row without finding a group player
+    let current = null;         // 'group' or 'bridge': who was being read when it stopped
     let partly = false;         // stopped inside a player: the seasons read whole are kept
     let problem = '';
     stop.asked = false;
@@ -293,24 +317,46 @@
     try {
       for (;;) {
         let p = queue.shift();
+        let bridge = false;
         if (!p && wanted.size && recent.length) p = recent.shift();
+        if (!p && wanted.size && bridged < BRIDGE_MAX && dry < BRIDGE_DRY) {
+          const next = [...met.values()].sort((x, y) => y.n - x.n || x.name.localeCompare(y.name))[0];
+          if (next) {
+            met.delete(next.id);
+            known.add(next.id);
+            readNames.add(nameKey(next.name));
+            p = { id: next.id, name: next.name };
+            bridge = true;
+          }
+        }
         if (!p) break;
         check();
+        current = bridge ? 'bridge' : 'group';
         const left = queue.length;
-        const tell = text => { if (!stop.asked) say(`${job.label}: player ${read + failed.length + 1} of ${read + failed.length + 1 + left} · ${p.name} · ${text}`); };
+        const tell = bridge
+          ? text => { if (!stop.asked) say(`${job.label}: looking further for ${wanted.size} player${wanted.size === 1 ? '' : 's'} without a link · via ${p.name} (${bridged + 1}) · ${text}`); }
+          : text => { if (!stop.asked) say(`${job.label}: player ${read + failed.length + 1} of ${read + failed.length + 1 + left} · ${p.name} · ${text}`); };
         const had = out.length;
+        const missing = wanted.size;
         try {
           tell('opening…');
-          await collect(await open(frame, p), p, tell, out, seen);
-          read += 1;
+          if (bridge) {
+            bridged += 1;
+            await collect(await open(frame, p), null, tell, [], seenWith(1), BRIDGE_SEASONS);
+          } else {
+            await collect(await open(frame, p), p, tell, out, seenWith(3));
+            read += 1;
+          }
           fails = 0;
         } catch (err) {
-          partly = err instanceof Halt && out.length > had;
+          partly = !bridge && err instanceof Halt && out.length > had;
           if (err instanceof Halt) throw err;
-          failed.push(p.name);
+          if (!bridge) failed.push(p.name);
           fails += 1;
           if (fails >= 3) throw new Error('three players in a row could not be read (' + err.message + ')');
         }
+        if (bridge) dry = wanted.size < missing ? 0 : dry + 1;
+        current = null;
         await pause();
       }
     } catch (err) {
@@ -321,13 +367,14 @@
     const matches = (out.join('').match(/<h3/g) || []).length;
     const parts = [`${job.label}: ${read} player${read === 1 ? '' : 's'} read`
       + (partly ? ' and 1 partly' : '') + `, ${matches} matches`];
-    const unread = queue.length + (partly ? 0 : 1);
+    const unread = queue.length + (current === 'group' && !partly ? 1 : 0);
     if (stop.asked) parts.push('Stopped early' + (unread ? `, ${unread} not read` : ''));
     if (problem) parts.push('Ended early: ' + problem);
     if (failed.length) parts.push('Could not be read: ' + failed.join(', '));
+    if (bridged) parts.push('To find links, ' + (bridged === 1 ? '1 partner or opponent was' : `${bridged} partners and opponents were`) + ' looked at too (not imported)');
     if (wanted.size) parts.push('No link found for: ' + [...wanted.values()].map(p => p.name).join(', '));
     const note = parts.join('. ') + '.';
-    window.padelAppResult = { mode: job.mode, players: read, matches, sections: out.length, failed,
+    window.padelAppResult = { mode: job.mode, players: read, matches, sections: out.length, failed, bridged,
       notFound: [...wanted.values()].map(p => p.name), stopped: stop.asked, problem };
     if (!out.length) return done(note + ' Nothing to send.');
     file = wrap(out, 'Padel ' + String(job.label || 'players'), note);

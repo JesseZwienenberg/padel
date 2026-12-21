@@ -190,4 +190,7 @@ def test_script_reads_only_what_can_be_new_and_can_be_stopped():
     assert "data-partial=\"1\"" in s and "data-url=" in s
     assert "Stop and keep what was read" in s and "stop.asked = true" in s
     assert "if (!p && wanted.size && recent.length) p = recent.shift();" in s      # recent players: only when stuck
+    # the wider search: only when stuck, within limits, and its pages are not kept
+    assert "if (!p && wanted.size && bridged < BRIDGE_MAX && dry < BRIDGE_DRY) {" in s
+    assert "await collect(await open(frame, p), null, tell, [], seenWith(1), BRIDGE_SEASONS);" in s
     assert "%" not in s
