@@ -291,7 +291,8 @@ def test_stats_page_values(sample_table):
     _, t = sample_table
     items = metrics.stats(t)
     assert [s for s in dict.fromkeys(i["section"] for i in items)] == [
-        "Opponents", "Partners", "Your team", "Your rating", "Results", "Rating changes", "Performance", "Activity"]
+        "Opponents", "Partners", "Your team", "Your rating", "Results", "By rating gap", "By situation",
+        "Rating changes", "Performance", "Activity"]
     by = {i["stat"]: i for i in items}
     assert len(by) == len(items)                                    # every stat once
     opp = pd.concat([t["opp1_rating"], t["opp2_rating"]])
@@ -318,3 +319,92 @@ def test_stats_page_values(sample_table):
     old = t.assign(score_s=float("nan"), player_perf_rating=float("nan"), clamp_effect=float("nan"))
     old_by = {i["stat"]: i for i in metrics.stats(old)}
     assert old_by["Player performance rating"]["value"] == "–" and "Clamp rule, net" not in old_by
+
+
+def split_table(matches, me=5.0, partner=5.0):
+    """Player 1's table from (match id, date, (opp ids), (opp ratings), sets, won) rows; the change is 0."""
+    rows = []
+    for mid, day, ids, opps, sets, won in matches:
+        games = [tuple(map(int, x.split("-"))) for x in sets.split()]
+        r = raw_match(mid, pd.Timestamp(day), me, partner, opps, games, 1 if won else 2, 0.0)
+        r["t2p1_id"], r["t2p2_id"] = ids
+        rows.append(r)
+    return metrics.player_table(pd.DataFrame(rows), 1)
+
+
+def test_stats_splits_add_up(sample_table):
+    """Every group of 'By rating gap' and 'By situation' against a count made the long way round."""
+    _, t = sample_table
+    items = metrics.stats(t)
+    by = {i["stat"]: i for i in items}
+    d = t["opp_avg"] - t["team_avg"]
+    seen, familiar, days, later = set(), [], set(), []
+    for r in t.sort_values(["date", "match_no"]).itertuples():
+        familiar += [r.match_id] if {r.opp1_id, r.opp2_id} & seen else []
+        later += [r.match_id] if r.date in days else []
+        seen |= {r.opp1_id, r.opp2_id}
+        days.add(r.date)
+    apart = (t["opp1_rating"] - t["opp2_rating"]).abs()
+    groups = {"Clear favourite": d > 0.25, "About even": d.between(-0.25, 0.25), "Clear underdog": d < -0.25,
+              "First match of the day": ~t["match_id"].isin(later), "Later that day": t["match_id"].isin(later),
+              "New opponents": ~t["match_id"].isin(familiar), "Familiar opponents": t["match_id"].isin(familiar),
+              "Even pairs": apart < 0.5, "Uneven pairs": apart >= 0.5}
+    assert [i["stat"] for i in items if i["section"] in ("By rating gap", "By situation")] == list(groups)
+    for stat, mask in groups.items():
+        g = t[mask]
+        assert len(g) >= metrics.SPLIT_MIN_MATCHES, stat
+        assert by[stat]["value"] == f"{100 * g['won'].mean():.0f}%", stat
+        assert by[stat]["detail"] == f"{metrics.wl(g)} · perf. {metrics.change_text(g['performance'].mean())}", stat
+        assert by[stat]["detail_tone"] == metrics.change_tone(g["performance"].mean()), stat
+    assert by["Typical rating gap"]["value"] == f"{d.abs().median():.2f}"
+    won_first = t[t["sets"].str.match(r"(7-[56]|6-[0-4]) ")]
+    assert by["After winning the first set"]["detail"] == f"won {int(won_first['won'].sum())} of {len(won_first)}"
+    # without the formula (an older season) the groups keep their record and have no performance
+    old = {i["stat"]: i for i in metrics.stats(t.assign(performance=float("nan"), match_perf_rating=float("nan")))}
+    assert old["Clear favourite"]["detail"] == metrics.wl(t[d > 0.25]) and old["Consistency"]["value"] == "–"
+
+
+def test_stats_splits_need_enough_matches():
+    t = split_table([(i, f"2026-01-0{i}", (3, 4), (6.0, 6.0), "6-4 6-4", True) for i in range(1, 5)])
+    by = {i["stat"]: i for i in metrics.stats(t)}
+    assert (by["Clear favourite"]["value"], by["Clear favourite"]["detail"]) == ("–", "4-0 · needs 5 matches")
+    assert by["Clear underdog"]["detail"] == "0-0 · needs 5 matches"
+    assert (by["Consistency"]["value"], by["Consistency"]["detail"]) == ("–", "needs 10 rated matches")
+
+
+def test_gap_and_pair_edges():
+    """A gap of exactly 0.25 is still about even; opponents exactly 0.5 apart are an uneven pair."""
+    t = split_table([(i, f"2026-01-0{i}", (3, 4), (5.0, 5.5), "6-4 6-4", True) for i in range(1, 7)])
+    by = {i["stat"]: i for i in metrics.stats(t)}
+    assert by["About even"]["value"] == "100%" and by["Uneven pairs"]["value"] == "100%"
+    assert by["Even pairs"]["detail"].startswith("0-0") and by["Clear favourite"]["detail"].startswith("0-0")
+    assert by["Typical rating gap"]["value"] == "0.25"
+
+
+def test_faced_before_and_later_that_day():
+    t = split_table([(1, "2025-10-01", (3, 4), (5, 5), "6-4 6-4", True), (2, "2026-01-02", (5, 6), (5, 5), "6-4 6-4", True),
+                     (3, "2026-01-02", (6, 7), (5, 5), "6-4 6-4", True), (4, "2026-01-03", (4, 8), (5, 5), "6-4 6-4", True)])
+    t = t.sort_values("match_id")
+    assert list(metrics.faced_before(t)) == [False, False, True, True]
+    assert list(metrics.later_that_day(t)) == [False, False, True, False]
+    # with only the later matches picked, the opponent of October still counts as met before
+    picked = t[t["match_id"] > 1]
+    assert list(metrics.faced_before(picked)) == [False, True, False]
+    assert list(metrics.faced_before(picked, t)) == [False, True, True]
+    # a round played late is processed first: the calendar decides who was met first
+    late = t[t["match_id"].isin([2, 3])].assign(match_no=[1, 2], date=[pd.Timestamp("2026-02-01"), pd.Timestamp("2026-01-02")])
+    assert dict(zip(late["match_id"], metrics.faced_before(late))) == {2: True, 3: False}
+
+
+def test_after_winning_the_first_set_leaves_out_one_set_matches():
+    t = split_table([(1, "2026-01-01", (3, 4), (5, 5), "9-5", True), (2, "2026-01-02", (3, 4), (5, 5), "6-4 6-4", True),
+                     (3, "2026-01-03", (3, 4), (5, 5), "6-4 4-6 8-10", False), (4, "2026-01-04", (3, 4), (5, 5), "4-6 6-4 10-8", True)])
+    by = {i["stat"]: i for i in metrics.stats(t)}
+    assert (by["After winning the first set"]["value"], by["After winning the first set"]["detail"]) == ("50%", "won 1 of 2")
+
+
+def test_consistency():
+    t = pd.DataFrame({"own_rating": [5.0] * 10, "match_perf_rating": [5.0 + x for x in (-9, -.4, -.3, -.2, -.1, .1, .2, .3, .4, 9)]})
+    assert metrics.consistency(t) == pytest.approx(0.3)        # the two freak matches do not decide it
+    assert metrics.consistency(t.assign(own_rating=t["own_rating"] - 1)) == pytest.approx(0.3)   # always 1 worse: as steady
+    assert metrics.consistency(t.head(9)) is None

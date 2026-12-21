@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from nicegui import ui
 
-from padel import metrics
+from padel import metrics, rating
 from padel import ui as kit
 from padel.core import theme
 
@@ -44,9 +44,16 @@ def _body(c: kit.Ctx, pid: int, t) -> None:
                          f"{metrics.LEADERBOARD_MIN_MATCHES} or more matches. See them on the").classes(
                     "ph-muted text-sm")
                 ui.link("leaderboard", "/leaderboard").classes("ph-link text-sm")
-    items = metrics.stats(t)
+    items = metrics.stats(t, c.table(pid))
+    even = rating.win_chance(metrics.EVEN_GAP, c.win_k)
+    captions = {
+        "By rating gap": f"Win % by how strong the opponents were. About even is a gap of up to {metrics.EVEN_GAP:g}, "
+                         f"a win chance of about {1 - even:.0%} to {even:.0%}. 'Perf.' is the performance per match, "
+                         "which takes the strength of both teams into account: negative (green) is better than "
+                         "expected.",
+        "By situation": "Three comparisons, two tiles each. 'Perf.' as above."}
     for section in dict.fromkeys(i["section"] for i in items):
-        theme.heading(section)
+        theme.heading(section, captions.get(section))
         with theme.grid():
             for i in items:
                 if i["section"] == section:
@@ -56,4 +63,4 @@ def _body(c: kit.Ctx, pid: int, t) -> None:
                         place = f"{metrics.ordinal(rank)} of {n}"
                         detail = f"{detail} · {place}" if detail else place
                     theme.metric(i["stat"], i["value"], detail, help=i["help"] or HELP.get(i["stat"]),
-                                 value_tone=i["tone"])
+                                 value_tone=i["tone"], tone=i["detail_tone"])

@@ -218,6 +218,9 @@ The round icons at the top right (a menu button on a phone) lead to:
   bests and the low points; Opponents shows each opponent's rating when you last met and now.
 - **Stats**: averages, medians and totals over the chosen matches, each with your place among the
   leaderboard's players ("5th of 68") where there is a leaderboard column for it.
+  "By rating gap" and "By situation" split the win % and the performance: clear favourite, about even
+  or clear underdog; first match of the day or later; new or familiar opponents; even or uneven pairs.
+  A group shows from 5 matches.
 - **What-if calculator**: expected score, win chance, break-even margin and the rating change per
   scoreline. `/whatif?a=<id>,<id>&b=<id>,<id>` fills the players in.
 - **Annotations**: side (L/R) per match, player genders, notes and exclusions. Saved as you tap.

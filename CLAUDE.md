@@ -86,7 +86,11 @@ through the `db_url` fixture.
 - **Performance ratings** are shown through `metrics.perf_text` or the `prf2` table format (they clamp
   the display to the rating scale); the player version only for `PLAYER_PERF_MIN_MATCHES` or more.
 - **Small samples.** A "best", "worst", "nemesis" or similar needs a minimum number of matches
-  (`metrics.NEMESIS_MIN_MATCHES`, `BEST_MONTH_MIN_MATCHES`); say "not enough matches yet" below it.
+  (`metrics.NEMESIS_MIN_MATCHES`, `BEST_MONTH_MIN_MATCHES`); say "not enough matches yet" below it. The
+  win % groups on Stats need `SPLIT_MIN_MATCHES` (add one with `add_split` in `metrics.stats`), the
+  consistency `CONSISTENCY_MIN_MATCHES`.
+- **"Met before" is by calendar and over all seasons** (`metrics.faced_before`): pass `metrics.stats` the
+  player's whole table as `history`, or an opponent from an earlier season counts as new.
 - **Match lists** are shown with `metrics.newest_first` (date first). Calculations keep `match_no`
   (rating-processing order), which is not the date order.
 - **Rating conventions**: lower rating = stronger; in code "gain" is positive for an improvement;
