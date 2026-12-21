@@ -210,6 +210,27 @@ def player_url(player_id, page: str = "/") -> str:
     return f"{page}?player={int(player_id)}"
 
 
+async def open_player_search() -> None:
+    """The magnifying glass in the top bar: type part of a name, pick the player, and their dashboard
+    opens. Players with matches, most matches first (`Ctx.player_labels`)."""
+    labels = ctx().player_labels()
+    if not labels:
+        ui.notify("No players yet: import a page first.")
+        return
+    with ui.dialog().props("position=top") as dialog, ui.card().classes("w-full").style(
+            "max-width:520px;padding:14px"):
+        ui.select(labels, label="Find a player", with_input=True,
+                  on_change=lambda e: dialog.submit(e.value) if e.value is not None else None).props(
+            "outlined autofocus options-dense input-debounce=0").classes("w-full").mark("player-search")
+    pid = await dialog
+    dialog.delete()
+    if pid is not None:
+        ui.navigate.to(player_url(pid))
+
+
+theme.player_search = open_player_search
+
+
 def perspective(c: Ctx) -> tuple[int, pd.DataFrame]:
     """(player_id, table) for the player and seasons remembered in this browser."""
     labels = c.player_labels()

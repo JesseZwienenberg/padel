@@ -431,3 +431,19 @@ async def test_dashboard_links_to_the_match_history(filled_db, user: User):
     await user.open(f"/?player={other_id}")
     link = user.find(marker="knltb-link").elements.pop()
     assert link.props["href"] == metrics.HISTORY_PAGE_URL.format(id="003FAKE0000000XYZ")
+
+
+async def test_magnifying_glass_opens_a_players_dashboard(filled_db, user: User):
+    """On every page: search a player in the top bar and land on their dashboard."""
+    with db.session_scope(filled_db) as s:
+        me = db.get_me_id(s)
+    c = kit.ctx()
+    other_id, other = next((pid, name) for pid, name in c.player_labels().items() if pid != me)
+    await user.open("/leaderboard")
+    user.find(marker="search-button").click()
+    await user.should_see(marker="player-search", retries=30)
+    search = user.find(marker="player-search").elements.pop()
+    assert other in search.options.values()
+    search.set_value(other_id)
+    await user.should_see(marker="player-name", retries=30)
+    assert user.find(marker="player-name").elements.pop().text == other

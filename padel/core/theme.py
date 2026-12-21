@@ -234,6 +234,17 @@ def go_to_hub() -> None:
     ui.run_javascript(_hub_script(port))
 
 
+# the magnifying glass's action: set by padel.ui (which imports this module) to its player search
+player_search = None
+
+
+def search_button() -> None:
+    if player_search is None:
+        return
+    ui.button(icon="search", color=None, on_click=player_search).props("round flat").classes(
+        "ph-navdot").style(f"color:{INK}").tooltip("Find a player").mark("search-button")
+
+
 def hub_button() -> None:
     # color=None: otherwise Quasar's text-primary class wins over the style below
     ui.button(icon="apps", color=None, on_click=go_to_hub).props("round flat").classes(
@@ -305,8 +316,8 @@ def page_shell(title: str, *, subtitle: str = "", active: str = ""):
 
 
 def _nav(active: str) -> None:
-    """The navigation, then the way back to the hub: after the icons on a wide screen, and on a phone
-    just left of the menu button, which stays the rightmost."""
+    """The navigation, then the player search and the way back to the hub: after the icons on a wide
+    screen, and on a phone just left of the menu button, which stays the rightmost."""
     with ui.row().classes("ph-nav-wide items-center gap-1 no-wrap"):
         for i, (_group, items) in enumerate(NAV):
             if i:
@@ -333,6 +344,7 @@ def _nav(active: str) -> None:
                         "background:rgba(139,92,246,.22)" if key == active else ""):
                     ui.icon(icon).classes("text-xl").style(f"color:{MUTED}")
                     ui.label(label)
+    search_button()
     hub_button()
     with ui.row().classes("ph-nav-narrow items-center"):
         ui.button(icon="menu", color=None, on_click=menu.open).props("round flat").classes(
