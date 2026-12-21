@@ -108,7 +108,9 @@ def render() -> None:
             for name, res in results:
                 messages.append(f"{name}: {res.n_new} new matches, {res.n_existing} already present, "
                                 f"{res.n_players_new} new players."
-                                + (f" {res.n_updated} corrected score(s) updated." if res.n_updated else ""))
+                                + (f" {res.n_updated} corrected score(s) updated." if res.n_updated else "")
+                                + (f" {res.n_filled} match(es) stored without a result got their score."
+                                   if res.n_filled else ""))
             new = sum(res.n_new for _, res in results)
             ui.notify(f"Import done: {new} new match{'es' if new != 1 else ''}", type="positive")
             files.clear()
@@ -236,7 +238,7 @@ def _preview(f: dict, c: kit.Ctx, known_seasons: list[str], redraw) -> str | Non
     status = importer.report_status(report)
     walkovers = sum(1 for m in page.matches if m.walkover)
     header_n = page.season.n_matches if page.season else None
-    short = header_n is not None and len(page.matches) + len(page.skipped) < header_n
+    short = header_n is not None and len(page.matches) + len(page.skipped) + len(page.pending) < header_n
     ready = bool(season and (owner_member or page.kind == "page")) and (not short or f.get("short_ok"))
     needs_input = fragment or short or bool(conflicts)
 
@@ -246,6 +248,7 @@ def _preview(f: dict, c: kit.Ctx, known_seasons: list[str], redraw) -> str | Non
                     "error": ("error", theme.LOSS)}[status]
     line = (f"{page.owner_name or owner_member or 'Unknown player'} · {season or 'season?'} · "
             f"{len(page.matches)} matches" + (f" ({walkovers} walkovers)" if walkovers else "")
+            + (f" + {len(page.pending)} without a result yet" if page.pending else "")
             + f" · {n_new} new, {n_known} already in the database")
     verdict = "all checks ok" if status == "ok" else "check the warnings"
     with ui.expansion(value=status != "ok" or needs_input).classes("w-full").props("dense") as exp:

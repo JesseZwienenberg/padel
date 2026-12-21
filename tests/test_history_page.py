@@ -12,7 +12,7 @@ from datetime import date
 import pytest
 from sqlalchemy import func, select
 
-from conftest import export_file, main_of
+from conftest import export_file, main_of, without_result
 from padel import db, importer, metrics, parser
 
 OLAF = "003FAKE00000002AAA"
@@ -90,6 +90,51 @@ def test_walkover_and_match_not_rated_yet(history_page):
     new = history_page.matches[0]       # played the day after the last rated match: no ratings yet
     assert not new.walkover and new.sets == [(4, 6), (4, 6)] and new.winner == 2
     assert new.reported_change is None and all(p.rating is None for p in new.players)
+
+
+def test_match_without_a_result_yet_is_left_out(history_html):
+    p = parser.parse_page(without_result(history_html))
+    assert len(p.matches) == 5 and len(p.pending) == 1 and "2026-12-02" in p.pending[0]
+    assert all(m.date != date(2026, 12, 2) for m in p.matches)
+    report = importer.validate(p)
+    assert status(report, "No result yet") == "info" and "import this page again later" in detail(report, "No result yet")
+    assert status(report, "Match count") == "ok"     # the header counts it too
+    assert "1 without a result yet" in detail(report, "Match count")
+    assert importer.report_status(report) == "ok"
+    # a walkover shows its winner and the tag: it stays a walkover
+    assert sum(m.walkover for m in p.matches) == 1
+
+
+def test_match_without_a_result_comes_in_with_the_next_import(history_html, history_page, db_url):
+    with db.session_scope(db_url) as s:
+        res = importer.import_page(s, parser.parse_page(without_result(history_html)), "olaf-early.html")
+        assert res.n_new == 5
+    with db.session_scope(db_url) as s:
+        assert importer.count_new(s, copy.deepcopy(history_page)) == (1, 5)
+        res = importer.import_page(s, copy.deepcopy(history_page), "olaf-later.html")
+        assert (res.n_new, res.n_existing, res.n_filled) == (1, 5, 0)
+        assert s.query(db.Match).count() == 6
+
+
+def test_match_stored_without_a_result_gets_its_score(history_page, db_url):
+    """Imported before such matches were left out: stored as a walkover without a winner. The page with
+    the score fills that match in, without asking and without a second copy."""
+    early = copy.deepcopy(history_page)
+    m = early.matches[0]
+    m.sets, m.winner, m.owner_result, m.walkover = [], None, None, True
+    with db.session_scope(db_url) as s:
+        importer.import_page(s, early, "olaf-early.html")
+        assert s.query(db.Match).filter(db.Match.walkover.is_(True), db.Match.winner.is_(None)).count() == 1
+    with db.session_scope(db_url) as s:
+        later = copy.deepcopy(history_page)
+        assert importer.count_new(s, later) == (0, 6)
+        assert importer.score_conflicts(s, later) == []
+        res = importer.import_page(s, later, "olaf-later.html")
+        assert (res.n_new, res.n_filled, res.n_updated) == (0, 1, 0)
+        assert s.query(db.Match).count() == 6
+        stored = s.execute(select(db.Match).where(db.Match.date == date(2026, 12, 2))).scalar_one()
+        assert not stored.walkover and stored.winner is not None and stored.score_text == "4-6 4-6"
+        assert stored.dedupe_key == importer.dedupe_key(later.matches[0])
 
 
 def test_tennis_tab_is_refused(history_html):

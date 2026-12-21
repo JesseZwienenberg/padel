@@ -151,7 +151,9 @@ before the next match (the formula check then compares them with the formula, as
 matches count like any other since KNLTB took the ratings over (December 2026); on pages saved before
 that they showed the league's own rating, which the app recognises and leaves out of the chain. The
 newest match waits for a later page. A match the site has not rated yet is imported without ratings and
-completed by a later page. That page also shows no
+completed by a later page. A match the site lists without any score or result yet (not processed by KNLTB)
+is left out, with a note in the preview; import the page again later and it comes in with its score. That
+page also shows no
 member numbers: its players are matched to the stored ones by their KNLTB profile (remembered after
 the first import) and name, so matches already imported from old pages are recognised. A player without
 a member number is told apart by their KNLTB profile, so two people of one name stay two. Players that

@@ -157,6 +157,7 @@ class ParsedPage:
     seasons_available: list[tuple[str, str | None]] = field(default_factory=list)
     matches: list[ParsedMatch] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
+    pending: list[str] = field(default_factory=list)    # matches without a result yet: left out (`no_result_yet`)
     has_padel_summary: bool = False
     match_list_loaded: bool = False
     errors: list[str] = field(default_factory=list)
@@ -298,6 +299,13 @@ def parse_match(tag: Tag, list_index: int = 0) -> ParsedMatch:
     return m
 
 
+def no_result_yet(m: ParsedMatch) -> bool:
+    """No score, no winner and no walkover tag: KNLTB lists the match but has not processed it yet (a
+    walkover always shows its winner and the tag). Such a match is left out of the page (`page.pending`)
+    and comes in with its score when the page is imported again later."""
+    return not m.sets and m.winner is None and "walkover" not in m.message.lower()
+
+
 def _parse_match_list(container: Tag, page: ParsedPage) -> None:
     idx = 0
     for tag in container.select("div.match"):
@@ -306,6 +314,9 @@ def _parse_match_list(container: Tag, page: ParsedPage) -> None:
         label = f"{m.date} {m.event_name} {m.round}".strip()
         if len(m.team1) != 2 or len(m.team2) != 2:
             page.skipped.append(f"Skipped (not a doubles match, so not padel): {label}")
+            continue
+        if no_result_yet(m):
+            page.pending.append(label)
             continue
         page.matches.append(m)
     _infer_missing_dates(page)
@@ -914,6 +925,9 @@ def parse_history_page(html: str | bytes, season_label: str | None = None) -> Pa
         if m.owner_team is None:
             page.skipped.append(f"Skipped ({page.owner_name} is not in this match): {label}")
             continue
+        if no_result_yet(m):
+            page.pending.append(label)
+            continue
         for p in m.team1 if m.owner_team == 1 else m.team2:
             if p.name.lower() == page.owner_name.lower():
                 p.member_no, p.profile_id = page.member_no, p.profile_id or page.profile_id
@@ -963,12 +977,13 @@ def merge_history_pages(parts: list[ParsedPage]) -> ParsedPage:
     saved twice counts once. The parts are not changed."""
     parts = sorted(parts, key=lambda p: p.page_no)
     merged = copy.deepcopy(parts[0])
-    merged.matches, merged.skipped, merged.page_numbers = [], [], []
+    merged.matches, merged.skipped, merged.pending, merged.page_numbers = [], [], [], []
     for part in parts:
         if part.page_no in merged.page_numbers:
             continue
         merged.page_numbers.append(part.page_no)
         merged.skipped += part.skipped
+        merged.pending += part.pending
         for m in copy.deepcopy(part.matches):
             if m.change_derived:
                 m.reported_change, m.change_derived = None, False

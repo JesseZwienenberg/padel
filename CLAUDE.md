@@ -199,7 +199,11 @@ loader in `db.py` → use it.
   line: the owner is the player without a link in every match. The list shows 10 matches a page and
   only the page on screen is saved: the Import page puts pages of one player and season together
   (`parser.merge_history_pages`, `history_key`). A match not rated yet has no ratings; a later import
-  fills them in (`importer._fill_ratings`). Every season says "Huidige rating"; only the newest one is
+  fills them in (`importer._fill_ratings`). A match with no score, no winner and no walkover tag has not been
+  processed by KNLTB yet (`parser.no_result_yet`; a walkover always shows its winner and the tag): it is
+  left out (`page.pending`, an info line; the header's match count includes it) and comes in later with
+  its score. One stored before that rule (a walkover without a winner, key ending `|wo`) is filled in by
+  the page with the score (`_stored_without_result`, `ImportResult.n_filled`), not offered as a corrected score. Every season says "Huidige rating"; only the newest one is
   the current season.
 - **The browser script** (`padel/browser/save_history.js`, offered on the Import page as a bookmark and
   as plain script) runs in the user's own browser on the match history page: it clicks through every
