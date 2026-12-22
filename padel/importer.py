@@ -1,7 +1,9 @@
 """Validation and idempotent import of parsed pages. No Streamlit imports."""
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
+from datetime import datetime
 from itertools import permutations
 
 from sqlalchemy import or_, select
@@ -675,6 +677,33 @@ def import_page(session: Session, page: ParsedPage, filename: str = "", season: 
 
 def category_group_name(page: CategoryPage) -> str:
     return " · ".join(x for x in (page.tournament, page.category) if x)[:120] or "Tournament"
+
+
+def import_draws(session: Session, pages: list[parser.DrawPage], group_id: int | None = None) -> int | None:
+    """Store the groups (Groep A, B, ...) with the tournament category they belong to: `group_id`, else the
+    category whose registered players they are. A group read again replaces the one stored; one that shares a
+    player with a new one goes too (the draw was made again). Returns the category's group id, None when that
+    category is not in the app yet."""
+    if not pages:
+        return None
+    keys = {k for p in pages for t in p.teams for k, _ in t}
+    if group_id is None:
+        hits: dict[int, int] = {}
+        for gid, url in session.execute(select(db.GroupRoster.group_id, db.GroupRoster.url)):
+            if parser.player_key(url) in keys:
+                hits[gid] = hits.get(gid, 0) + 1
+        group_id = max(hits, key=lambda g: (hits[g], g), default=None)
+        # a few of them only: the group of another category, where some of these players are registered too
+        if group_id is None or hits[group_id] <= len(keys) / 2:
+            return None
+    group = session.get(db.Group, group_id)
+    new = {p.key for p in pages}
+    kept = [d for d in db._json_list(group.draws) or [] if d["key"] not in new
+            and not keys & {p["key"] for t in d["teams"] for p in t}]
+    read_at = datetime.now().isoformat(timespec="minutes")
+    kept += [{**p.to_json(), "read_at": read_at} for p in pages]
+    group.draws = json.dumps(sorted(kept, key=lambda d: d["name"]), separators=(",", ":"))
+    return group_id
 
 
 def import_category(session: Session, page: CategoryPage) -> int:

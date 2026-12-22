@@ -297,12 +297,50 @@
       + ` data-profile="${attr(base)}">${found.join('')}</section>`;
   }
 
+  // The groups (Groep A, B, ...) of a category: the pages behind `urls`, each with its standings and matches.
+  // A knock-out draw has no standings and is left out.
+  async function draws(urls) {
+    const found = [];
+    let trouble = null;               // a page that fails is left out: the others still count
+    for (const url of urls) {
+      if (stop.asked) break;
+      say(`group ${found.length + 1}…`);
+      let d;
+      try { d = await load(url); } catch (err) { trouble = err; continue; }
+      const heads = [...d.doc.querySelectorAll('table thead th')].map(x => x.textContent.trim().toLowerCase());
+      if (!heads.includes('spelers') || !heads.includes('pt')) continue;
+      const parts = [...d.doc.querySelectorAll('.page-subhead, .module--card')].map(x => bare(x.cloneNode(true)).outerHTML);
+      found.push(`<section class="padel-app-draw" data-url="${attr(d.url)}">${parts.join('')}</section>`);
+    }
+    if (trouble && !found.length) throw trouble;
+    return found;
+  }
+
+  // started on the page of a group: all groups of the category (the menu on that page has them), nothing else
+  async function groupsOnly() {
+    const urls = [...document.querySelectorAll('.page-subhead select option')].map(o => o.value).filter(v => /\/draw\/\d+/i.test(v));
+    stop.asked = false;
+    let found = [];
+    let problem = '';
+    try { found = await draws(urls.length ? urls : [location.href]); } catch (err) { problem = err.message; }
+    delete box.dataset.busy;
+    window.padelAppResult = { mode: 'groups', groups: found.length, problem };
+    if (!found.length) {
+      return done(problem ? 'the groups could not be read (' + problem + ').' : 'there are no groups on this page (a knock-out draw?).');
+    }
+    sendTo = '/scouting?from=mijnknltb';
+    const note = `${found.length} group${found.length === 1 ? '' : 's'} read.`;
+    file = wrap(found, 'Groups', note, document.title || 'MijnKNLTB');
+    offer(note);
+  }
+
   async function category() {
+    if (/\/draw(\/\d+|\.aspx)/i.test(location.pathname)) return groupsOnly();
     const table = [...document.querySelectorAll('table')]
       .find(t => /^\s*Inschrijvingen/i.test((t.caption || {}).textContent || ''));
     if (!table) {
       return done('open the tournament, then Onderdelen and your category: the page with the list '
-        + 'Inschrijvingen. Start the bookmark there.');
+        + 'Inschrijvingen. Start the bookmark there (or on the page of a group, for the groups alone).');
     }
     const people = [...new Map([...table.querySelectorAll('tbody a[href]')]
       .filter(a => /player/i.test(a.getAttribute('href')))
@@ -319,6 +357,15 @@
     let read = 0;
     let fails = 0;
     let problem = '';
+    let groups = 0;
+    let groupTrouble = '';
+    const drawLinks = [...new Set([...document.querySelectorAll('table tbody a[href]')].map(a => a.href)
+      .filter(h => /\/draw(\.aspx\?|\/\d)/i.test(h)))];
+    try {
+      const found = await draws(drawLinks);
+      groups = found.length;
+      sections.push(...found);
+    } catch (err) { groupTrouble = 'The groups could not be read (' + err.message + ')'; }
     for (const [link, name] of people) {
       if (stop.asked) break;
       say(`player ${read + failed.length + 1} of ${people.length} · ${name}…`);
@@ -334,12 +381,13 @@
     }
     if (awake) awake.release();
     sendTo = '/scouting?from=mijnknltb';
-    const parts = [`${people.length} registered player${people.length === 1 ? '' : 's'}, the matches of ${read} read`];
+    const parts = [`${people.length} registered player${people.length === 1 ? '' : 's'}, the matches of ${read} read${groups ? `, ${groups} group${groups === 1 ? '' : 's'}` : ''}`];
+    if (groupTrouble) parts.push(groupTrouble);
     if (stop.asked && read + failed.length < people.length) parts.push('Stopped early');
     if (problem) parts.push('Ended early: ' + problem);
     if (failed.length) parts.push('Could not be read: ' + failed.join(', '));
     const note = parts.join('. ') + '.';
-    window.padelAppResult = { mode: 'category', players: people.length, read, failed, problem, sections: sections.length };
+    window.padelAppResult = { mode: 'category', groups, players: people.length, read, failed, problem, sections: sections.length };
     delete box.dataset.busy;
     const title = (document.title || 'Category').replace(/^\s*MijnKNLTB\s*-\s*/i, '');
     file = wrap(sections, title, note, document.title || 'MijnKNLTB');

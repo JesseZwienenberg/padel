@@ -138,6 +138,8 @@ class Group(Base):
     created_at: Mapped[datetime | None] = mapped_column(DateTime)
     roster_at: Mapped[datetime | None] = mapped_column(DateTime)       # when the category page was imported
     starts_on: Mapped[date | None] = mapped_column(Date)               # first day of the tournament
+    # its groups (Groep A, B, ...) as JSON: a list of parser.DrawPage.to_json() plus "read_at"
+    draws: Mapped[str | None] = mapped_column(Text)
 
 
 class GroupMember(Base):
@@ -450,22 +452,23 @@ ROSTER_FIELDS = ("team", "slot", "name", "club", "rating", "seed", "status", "ur
 
 def load_groups(session: Session) -> dict[int, dict]:
     """{group id: {"name", "members": [player ids], "roster": [dicts of ROSTER_FIELDS], "roster_at",
-    "starts_on"}}, by name. The roster is empty for a group made by hand."""
+    "starts_on", "draws": [the groups of the category]}}, by name. The roster is empty for a group made by hand."""
     members: dict[int, list[int]] = {}
     for m in session.execute(select(GroupMember)).scalars():
         members.setdefault(m.group_id, []).append(m.player_id)
     roster: dict[int, list[dict]] = {}
     for r in session.execute(select(GroupRoster).order_by(GroupRoster.team, GroupRoster.slot)).scalars():
         row = {f: getattr(r, f) for f in ROSTER_FIELDS}
-        row["played"] = _played(r.played)
+        row["played"] = _json_list(r.played)
         roster.setdefault(r.group_id, []).append(row)
     return {g.id: {"name": g.name, "members": sorted(members.get(g.id, [])), "roster": roster.get(g.id, []),
-                   "roster_at": g.roster_at, "starts_on": g.starts_on}
+                   "roster_at": g.roster_at, "starts_on": g.starts_on, "draws": _json_list(g.draws) or []}
             for g in session.execute(select(Group).order_by(Group.name)).scalars()}
 
 
-def _played(text: str | None) -> list[dict] | None:
-    """A roster row's `played` (JSON) as a list, None when there is none or it cannot be read."""
+def _json_list(text: str | None) -> list[dict] | None:
+    """A JSON column (a roster row's `played`, a group's `draws`) as a list, None when there is none or it
+    cannot be read."""
     if not text:
         return None
     try:

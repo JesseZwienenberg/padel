@@ -1,6 +1,8 @@
 """Scouting: a group of players (a tournament category, a club) lined up against me."""
 from __future__ import annotations
 
+import re
+
 import pandas as pd
 from nicegui import run, ui
 
@@ -30,7 +32,9 @@ TOURNAMENT_HELP = ("On MijnKNLTB open the tournament, go to **Onderdelen** and c
                    "MijnKNLTB profile (who they played with and against, and when), so the app can find them in your "
                    "data or on profiel.knltb.nl through the people they played. Or save the page (Ctrl+S, or save "
                    "the page from the browser menu on a phone) and upload it here. The list is there before the "
-                   "schedule is; when more teams register, do it again: the group is updated.")
+                   "schedule is; when more teams register, do it again: the group is updated.\n\n"
+                   "Once the draw is made, the bookmark brings the groups (Groep A, B, …) along. To update only those "
+                   "(the schedule, the results), start it on the page of a group; or save that page and upload it.")
 
 
 def render() -> None:
@@ -69,13 +73,27 @@ def _scouting() -> None:
     async def tournament_page(e) -> None:
         data = await e.file.read()
         page = await run.io_bound(parser.parse_category_page, data)
+        draws = await run.io_bound(parser.parse_draws, data)
         e.sender.reset()
+        if draws and not parser.is_category_page(data):         # the page of a group, or only the groups
+            with db.session_scope() as s:
+                gid = importer.import_draws(s, draws)
+            if gid is None:
+                ui.notify("These players are in no category here yet: import the category page (the list "
+                          "Inschrijvingen) first, then the group again.", type="warning", multi_line=True, timeout=10000)
+                return
+            kit.refresh()
+            ui.notify(f"{', '.join(d.name for d in draws)} of {draws[0].category}: "
+                      f"{sum(len(d.teams) for d in draws)} teams.", type="positive")
+            select_group(gid)
+            return
         if not page.ok:
             ui.notify(" ".join(page.errors) or "No registered players on this page.", type="warning",
                       multi_line=True, timeout=10000)
             return
         with db.session_scope() as s:
             gid = importer.import_category(s, page)
+            importer.import_draws(s, draws, gid)
         kit.refresh()
         read = [h for h in page.played.values() if h.matches]
         n = sum(len(h.matches) for h in read)
@@ -84,6 +102,7 @@ def _scouting() -> None:
         ui.notify(f"{importer.category_group_name(page)}: {len(page.players)} players in {len(page.entries)} teams."
                   + (f" From MijnKNLTB: {n} padel match{'es' if n != 1 else ''} of {len(read)} of them, to find "
                      "them by." if page.played else "")
+                  + (f" {len(draws)} group{'s' if len(draws) != 1 else ''} of the draw." if draws else "")
                   + (f" {trouble}" if trouble else ""),
                   type="positive", multi_line=True, timeout=10000 if page.played else 5000)
         select_group(gid)
@@ -177,11 +196,15 @@ def _scouting() -> None:
             return
         _collect_help(gid)
         rows = _player_rows(c, members)
+        top = ui.column().classes("w-full gap-4")        # my group in the draw: above the long lists
         roster = _roster(c, group, rows) if group["roster"] else None
+        if roster is not None and group["draws"]:
+            with top:
+                _draws(c, group, rows, roster)
         if not members:
             return
         _players(rows, members)
-        _pairs(c, members, state, remember, rows, roster)
+        _pairs(c, members, state, remember, rows, roster, _draw_names(group))
 
     body()
     if from_site and "upload" in refs:     # the category page sent by the bookmark goes to the uploader
@@ -259,12 +282,170 @@ def _players(rows: pd.DataFrame, members: list[int]) -> None:
                  "listed.").classes("ph-muted text-sm")
 
 
+def _outlook(c: kit.Ctx, us: list[dict], them: list[dict], form: dict, genders: dict) -> dict:
+    """`metrics.pair_outlook` for two teams of {"player_id" (or None), "rating"}, with the win chance on form
+    (`form`: {player id: form rating}) and the rating gap within the opponents."""
+    sexes = tuple([genders.get(p["player_id"]) if genders.get(p["player_id"]) in ("M", "F") else None for p in t]
+                  for t in (us, them))
+    o = metrics.pair_outlook([p["rating"] for p in us], [p["rating"] for p in them], sexes, c.c, c.win_k)
+    o["form_chance"] = metrics.form_win_chance(*[[(p["rating"], form.get(p["player_id"])) for p in t]
+                                                 for t in (us, them)], sexes, c.c, c.win_k)
+    return {**o, "gap": abs(them[0]["rating"] - them[1]["rating"])}
+
+
+TWO_LINES = """<template v-for="(n, i) in props.value.split(' / ')"><br v-if="i">{{ n }}</template>"""
+
+
+def _report_links(t: ui.table, open_report, name: str = "{{ props.value }}") -> None:
+    """Make the "pair" column open the team report of its row: `open_report(row number)`. A row with `vs_us`
+    empty is my own team and stays plain text. name: how the pair is written (`TWO_LINES`)."""
+    t.props(remove="virtual-scroll")     # with it, $parent in a cell is not the table: the tap gets lost
+    t.add_slot("body-cell-pair", """
+        <q-td :props="props"><a v-if="props.row.vs_us !== null" class="ph-link" href="#" role="button"
+          @click.prevent="$parent.$emit('report', props.row._i)">%(name)s</a>
+          <b v-else>%(name)s</b></q-td>""" % {"name": name})
+
+    async def report(e) -> None:
+        await open_report(int(e.args))
+
+    t.on("report", report)
+
+
+def _draw_names(group: dict) -> dict[int, str]:
+    """{registered team: "C"}: the group of the draw each team is in."""
+    of = {p["key"]: re.sub(r"^(groep|poule)\s+", "", d["name"], flags=re.I)
+          for d in group["draws"] for t in d["teams"] for p in t}
+    keys = ((r["team"], parser.player_key(r["url"])) for r in group["roster"])
+    return {team: of[key] for team, key in keys if key in of}
+
+
+def _draws(c: kit.Ctx, group: dict, rows: pd.DataFrame, roster: pd.DataFrame) -> None:
+    """The groups (Groep A, B, ...) of the category: everybody's chance to win theirs, and the matches. Opens
+    on mine."""
+    players = {parser.player_key(r["url"]): {"name": x.player, "rating": float(x.rating_use) if pd.notna(x.rating_use)
+                                             else None, "player_id": int(x.player_id) if pd.notna(x.player_id) else None}
+               for r, x in zip(group["roster"], roster.itertuples())}
+    form = dict(zip(rows["player_id"], rows["form_rating"]))
+    genders = c.players.set_index("player_id")["gender"].to_dict()
+
+    def chance(a: list[dict], b: list[dict]) -> tuple[float, float | None]:
+        o = _outlook(c, a, b, form, genders)
+        return o["win_chance"], o["form_chance"]
+
+    draws = {d["key"]: d for d in group["draws"]}
+    is_me = lambda p: c.me_id is not None and p["player_id"] == c.me_id      # noqa: E731
+    mine = next((k for k, d in draws.items()
+                 if any(is_me(players.get(p["key"], {"player_id": None})) for t in d["teams"] for p in t)), None)
+    names = {k: d["name"] + (" (mine)" if k == mine else "") for k, d in draws.items()}
+    theme.heading("My group" if mine else "The groups",
+                  "The chance to win the group and to end in the first two, from the win chance of every match still "
+                  "to play and the results so far. 'On form' uses the form ratings. Teams that would end equal "
+                  "share the chance.")
+
+    @ui.refreshable
+    def show(key: str) -> None:
+        d = draws[key]
+        view = metrics.pool_view(d, players, chance)
+        teams = view["teams"]
+        pair = lambda t: " / ".join(p["name"] for p in t["players"])      # noqa: E731
+        us = next((i for i, t in enumerate(teams) if any(is_me(p) for p in t["players"])), None)
+        ours = {(m["b"] if m["a"] == us else m["a"]): m for m in view["matches"] if us in (m["a"], m["b"])}
+        out = []
+        for i, t in enumerate(teams):
+            row = {"pair": pair(t), "record": f"{t['won']}-{t['lost']}", "first": t["first"], "top2": t["top2"],
+                   "first_form": t["first_form"]}
+            ratings = [p["rating"] for p in t["players"]]
+            row["opp_avg"] = sum(ratings) / len(ratings) if None not in ratings else None
+            if us is not None:
+                m = ours.get(i)
+                turn = (lambda p: None if p is None else p if m["a"] == us else 1 - p) if m else (lambda p: None)
+                row |= {"vs_us": None if m is None else "played" if m["winner"] is not None else "to play",
+                        "win_chance": turn(m and m["chance"]), "form_chance": turn(m and m["form"])}
+            out.append(row)
+        cols = ["pair", "record", "first", "top2", "first_form"] + (["win_chance", "form_chance"] if us is not None
+                                                                    else []) + ["opp_avg"]
+        pct = lambda v: kit.format_value(v, "pct")      # noqa: E731
+        if us is not None and not view["complete"]:
+            t, coming = teams[us], [m for m in view["matches"] if us in (m["a"], m["b"]) and m["winner"] is None]
+            on_form = f"{pct(t['first_form'])} on form" if t["first_form"] is not None else None
+            with theme.grid():
+                theme.metric("We win the group", pct(t["first"]), on_form)
+                theme.metric("We end in the first two", pct(t["top2"]), f"now {t['won']}-{t['lost']}")
+                if coming:
+                    m = coming[0]
+                    p = m["chance"]
+                    when = pd.Timestamp(m["at"]) if m["at"] else None
+                    theme.metric("Next match", "not planned yet" if when is None else
+                                 f"{when:%d-%m %H:%M}" if "T" in m["at"] else f"{when:%d-%m}",
+                                 "against " + pair(teams[m["b"] if m["a"] == us else m["a"]]))
+                    theme.metric("Win chance in it", pct(None if p is None else p if m["a"] == us else 1 - p))
+        if view["complete"]:
+            theme.note("All matches of this group are played: the order is the final one.", "ok")
+            cols = ["pair", "record", "opp_avg"]
+        t = kit.table(pd.DataFrame(out), cols, labels={
+            "pair": "Team", "record": "W-L", "first": "Wins group", "top2": "First two", "first_form": "Wins, on form",
+            "win_chance": "We beat them", "form_chance": "On form", "opp_avg": "Average rating"},
+            formats={"record": None, "first": "pct", "top2": "pct", "first_form": "pct", "form_chance": "pct",
+                     "opp_avg": "f4"})
+        t.mark("pool")
+        if us is not None:
+            for r, row in zip(t.rows, out):
+                r["vs_us"] = row["vs_us"]
+            mates = teams[us]["players"]
+            mate = next((p for p in mates if not is_me(p)), None)
+
+            async def report(i: int) -> None:
+                them = teams[i]["players"]
+                if (mate is None or mate["player_id"] is None or len(them) != 2
+                        or any(p["rating"] is None for p in (*mates, *them))):
+                    ui.notify("No report: a rating of one of the four players is missing.", type="warning")
+                    return
+                await _team_report(c, c.me_id, mate["player_id"],
+                                   {"pair": out[i]["pair"], "players": them, **_outlook(c, mates, them, form, genders)}, rows)
+
+            _report_links(t, report, TWO_LINES)
+        else:
+            t.add_slot("body-cell-pair", f'<q-td :props="props">{TWO_LINES}</q-td>')
+        if any(row["first"] is None for row in out):
+            missing = sorted({p["name"] for x in teams for p in x["players"] if p["rating"] is None})
+            theme.note(f"No chances: no rating known of {', '.join(missing)}. If they registered later, import the "
+                       "category page again.", "warning")
+
+        games = []
+        for m in view["matches"]:
+            a, b = (m["b"], m["a"]) if m["b"] == us else (m["a"], m["b"])      # my team first
+            flip = a != m["a"]
+            p = m["chance"]
+            sets = " ".join(f"{y}-{x}" if flip else f"{x}-{y}" for x, y in m["sets"])
+            at = m["at"] or ""
+            games.append({"day": pd.Timestamp(at[:10]) if at else pd.NaT, "time": at[11:] or None,
+                          "team1": pair(teams[a]), "team2": pair(teams[b]),
+                          "win_chance": None if p is None else 1 - p if flip else p,
+                          "score": None if m["winner"] is None else
+                          f"{'won' if m['winner'] == a else 'lost'} {sets}".strip()})
+        ui.label("Matches, the chance and the result seen from the first team").classes("ph-muted text-sm")
+        t = kit.table(pd.DataFrame(games), ["day", "time", "team1", "team2", "win_chance", "score"],
+                  labels={"day": "Date", "time": "Time", "team1": "Team", "team2": "Against", "score": "Result"},
+                  formats={"day": "date", "time": None, "team1": None, "team2": None, "score": None}).mark("pool-matches")
+        for col in ("team1", "team2"):
+            t.add_slot(f"body-cell-{col}", f'<q-td :props="props">{TWO_LINES}</q-td>')
+        ui.label(f"Read on {pd.Timestamp(d['read_at']):%d-%m-%Y}. For newer results start the bookmark on the "
+                 "page of the group on MijnKNLTB.").classes("ph-muted text-sm")
+
+    start = mine or next(iter(draws))
+    if len(draws) > 1:
+        ui.select(names, value=start, label="Group of the draw", on_change=lambda e: show.refresh(e.value)).props(
+            "outlined dense options-dense").style("max-width:300px").classes("w-full").mark("draw-select")
+    show(start)
+
+
 def _pairs(c: kit.Ctx, members: list[int], state: dict, remember, rows: pd.DataFrame,
-           roster: pd.DataFrame | None = None) -> None:
+           roster: pd.DataFrame | None = None, draw_of: dict[int, str] | None = None) -> None:
     """Me and a partner against the pairs of the group: the registered teams when the group comes from
     a tournament page, else the pairs who have played together in the database."""
     if c.me_id is None:
         return
+    draw_of = draw_of or {}
     me = c.me_id
     mine = c.table(me)
     labels = c.player_labels()
@@ -294,16 +475,10 @@ def _pairs(c: kit.Ctx, members: list[int], state: dict, remember, rows: pd.DataF
                       "partner chosen here. Tap a pair for the team report. 'On form' is the win chance when "
                       "everyone plays as in their last 10 matches; the last two columns are what a normal win or "
                       "loss would do to my rating.")
-    g = lambda pid: genders.get(pid) if genders.get(pid) in ("M", "F") else None      # noqa: E731
 
     def outlook(partner: int, a: dict, b: dict) -> dict:
         """a, b: {"player_id" (or None), "rating"} of the two opponents."""
-        sexes = ([g(me), g(partner)], [g(a["player_id"]), g(b["player_id"])])
-        o = metrics.pair_outlook([latest[me], latest[partner]], [a["rating"], b["rating"]], sexes, c.c, c.win_k)
-        o["form_chance"] = metrics.form_win_chance([(latest[p], form.get(p)) for p in (me, partner)],
-                                                   [(x["rating"], form.get(x["player_id"])) for x in (a, b)],
-                                                   sexes, c.c, c.win_k)
-        o["gap"] = abs(a["rating"] - b["rating"])
+        o = _outlook(c, [{"player_id": p, "rating": latest[p]} for p in (me, partner)], [a, b], form, genders)
         both = a["player_id"] is not None and b["player_id"] is not None
         return {**o, "whatif": f"/whatif?a={me},{partner}&b={a['player_id']},{b['player_id']}" if both else None}
 
@@ -319,6 +494,8 @@ def _pairs(c: kit.Ctx, members: list[int], state: dict, remember, rows: pd.DataF
         out, cols = [], PAIR_COLS
         if teams is not None:
             cols = ["team", "seed"] + PAIR_COLS if roster["seed"].notna().any() else ["team"] + PAIR_COLS
+            if draw_of:
+                cols = ["draw", *cols]
             n_together = {(r.p1_id, r.p2_id): r.matches for r in together.itertuples()}
             skipped = 0
             for t in teams:
@@ -329,7 +506,7 @@ def _pairs(c: kit.Ctx, members: list[int], state: dict, remember, rows: pd.DataF
                     skipped += 1
                     continue
                 ids = sorted(p["player_id"] for p in ps) if all(p["player_id"] is not None for p in ps) else None
-                out.append({"team": t["team"], "seed": t["seed"], "pair": f"{ps[0]['name']} / {ps[1]['name']}",
+                out.append({"draw": draw_of.get(t["team"]), "team": t["team"], "seed": t["seed"], "pair": f"{ps[0]['name']} / {ps[1]['name']}",
                             "together": n_together.get(tuple(ids), 0) if ids else None,
                             "players": ps, **outlook(partner, ps[0], ps[1])})
             if skipped:
@@ -348,19 +525,11 @@ def _pairs(c: kit.Ctx, members: list[int], state: dict, remember, rows: pd.DataF
         out.sort(key=lambda r: r["opp_avg"])
         df = pd.DataFrame(out)
         t = kit.table(df, cols + ["whatif"], height=620,
-                      labels={"team": "Team", "seed": "Seed", "pair": "Pair", "together": "Matches together",
+                      labels={"draw": "Group", "team": "Team", "seed": "Seed", "pair": "Pair", "together": "Matches together",
                               "opp_avg": "Their avg", "gap": "Rating gap", "form_chance": "On form", "whatif": ""},
-                      formats={"team": "int", "seed": "int", "together": "int", "opp_avg": "f4", "gap": "f2",
+                      formats={"draw": None, "team": "int", "seed": "int", "together": "int", "opp_avg": "f4", "gap": "f2",
                                "form_chance": "pct", "whatif": None})
-        t.props(remove="virtual-scroll")     # with it, $parent in a cell is not the table: the tap gets lost
-        t.add_slot("body-cell-pair", """
-            <q-td :props="props"><a class="ph-link" href="#" role="button"
-              @click.prevent="$parent.$emit('report', props.row._i)">{{ props.value }}</a></q-td>""")
-
-        async def report(e) -> None:
-            await _team_report(c, me, partner, out[int(e.args)], rows)
-
-        t.on("report", report)
+        _report_links(t, lambda i: _team_report(c, me, partner, out[i], rows))
         # every score of this matchup in the What-if calculator
         t.add_slot("body-cell-whatif", """
             <q-td :props="props"><a v-if="props.value" class="ph-link" :href="props.value">all scores</a></q-td>""")

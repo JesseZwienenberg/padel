@@ -1273,3 +1273,94 @@ def parse_played(sec: Tag) -> PlayedHistory | None:
     history.matches.sort(key=lambda x: x.date, reverse=True)
     del history.matches[PLAYED_MAX:]
     return history
+
+
+# ------------------------------------------------------------------ a group (poule) of a category
+
+@dataclass
+class DrawMatch:
+    """A match of a group; `team1` / `team2` are places in `DrawPage.teams`."""
+    team1: int
+    team2: int
+    at: str | None = None           # "2026-11-24T18:00", or the day alone; None when not scheduled yet
+    winner: int | None = None       # 1 or 2, None when not played yet
+    sets: list[tuple[int, int]] = field(default_factory=list)
+
+
+@dataclass
+class DrawPage:
+    """One group ("Groep C") of a tournament category, from its page on MijnKNLTB. No ratings on it; the
+    players are the ones of the category page (`player_key`)."""
+    key: str = ""                   # "<tournament>:<number of the draw>"
+    name: str = ""                  # "Groep C"
+    category: str = ""              # "HD5"
+    teams: list[list[tuple[str, str]]] = field(default_factory=list)    # [(player key, name), ...], as in the standings
+    matches: list[DrawMatch] = field(default_factory=list)
+
+    @property
+    def tournament_id(self) -> str:
+        return self.key.split(":")[0]
+
+    def to_json(self) -> dict:
+        return {"key": self.key, "name": self.name,
+                "teams": [[{"key": k, "name": n} for k, n in t] for t in self.teams],
+                "matches": [{"a": m.team1, "b": m.team2, "at": m.at, "winner": m.winner,
+                             "sets": [list(x) for x in m.sets]} for m in self.matches]}
+
+
+_DRAW_RE = re.compile(rf"/tournament/({_GUID})/draw/(\d+)", re.I)
+_SEED_RE = re.compile(r"\s*\[[^\]]*\]\s*$")        # "Jan Jansen [3]" in the matches
+
+
+def parse_draws(html: str | bytes) -> list[DrawPage]:
+    """The groups in a file: one from a saved draw page, any number from the browser script's file
+    (`<section class="padel-app-draw">`). A knock-out draw gives nothing, nor does any other page."""
+    soup = _soup(html)
+    roots = soup.select("section.padel-app-draw") or ([] if soup.select_one("section.padel-app-category") else [soup])
+    pages = [_parse_draw(r) for r in roots]
+    return [p for p in pages if p is not None]
+
+
+def _draw_team(links) -> list[tuple[str, str]]:
+    team = []
+    for a in links:
+        key = player_key(a.get("href"))
+        if key:
+            team.append((key, _SEED_RE.sub("", _clean(a.get_text(" ")))))
+    return team
+
+
+def _parse_draw(soup: Tag) -> DrawPage | None:
+    chosen = soup.select_one("option[selected][value*='/draw/' i]")
+    m = _DRAW_RE.search((chosen.get("value") if chosen else "") or soup.get("data-url") or "")
+    heading = soup.select_one(".page-subhead h4.media__title")
+    if m is None or heading is None:
+        return None
+    category, _, name = _clean(heading.get_text(" ")).rpartition(" - ")
+    page = DrawPage(key=f"{m.group(1).lower()}:{m.group(2)}", name=name[:60],
+                    category=re.sub(r"^padel\s+", "", category, flags=re.I))
+    for table in soup.find_all("table"):
+        heads = [_clean(th.get_text(" ")).lower() for th in table.select("thead th")]
+        if "spelers" in heads and "pt" in heads:
+            page.teams = [t for t in (_draw_team(tr.find_all("a")) for tr in table.select("tbody tr")) if t]
+            break
+    else:
+        return None                 # no standings: a knock-out draw
+    where = {frozenset(k for k, _ in t): i for i, t in enumerate(page.teams)}
+    seen = set()
+    for tag in soup.select("div.match"):
+        rows = [frozenset(k for k, _ in _draw_team(r.find_all("a"))) for r in tag.select(".match__row")[:2]]
+        if len(rows) != 2 or rows[0] not in where or rows[1] not in where or rows[0] == rows[1]:
+            continue                # a bye, or a team that is not in the standings
+        a, b = where[rows[0]], where[rows[1]]
+        if frozenset((a, b)) in seen:
+            continue
+        seen.add(frozenset((a, b)))
+        pm = parse_match(tag)
+        clock = re.search(r"\d{4}\s+(\d{1,2}):(\d{2})", _clean(tag.select_one(".match__footer").get_text(" "))
+                          if tag.select_one(".match__footer") else "")
+        at = pm.date.isoformat() if pm.date else None
+        if at and clock:
+            at += f"T{int(clock.group(1)):02d}:{clock.group(2)}"
+        page.matches.append(DrawMatch(a, b, at, pm.winner, pm.sets))
+    return page if len(page.teams) > 1 else None

@@ -5,6 +5,7 @@ almost everything else is sort + filter + group-by on that table.
 """
 from __future__ import annotations
 
+import itertools
 import re
 from itertools import permutations
 
@@ -1691,6 +1692,98 @@ def form_win_chance(my_team, opponents, genders=None, c: rating.GenderC = 0.0,
         return None
     use = [[form if known(form) else r for r, form in team] for team in (my_team, opponents)]
     return pair_outlook(use[0], use[1], genders, c, win_k)["win_chance"]
+
+
+def _pool_order(teams: list[int], beat: set[tuple[int, int]]) -> list[list[int]]:
+    """The standings of a group as blocks: best first, teams that cannot be told apart share a block. Most
+    wins first; equal on wins: the wins in the matches between them (so for two teams, who won)."""
+    wins = {t: sum((t, o) in beat for o in teams if o != t) for t in teams}
+    levels = sorted(set(wins.values()), reverse=True)
+    if len(levels) == 1:
+        return [list(teams)]
+    return [b for n in levels for b in _pool_order([t for t in teams if wins[t] == n], beat)]
+
+
+POOL_MAX_OPEN = 12          # up to this many open matches every outcome is gone through, above it a sample
+POOL_SAMPLES = 4000
+
+
+def pool_forecast(n: int, won: dict[tuple[int, int], int], chance: dict[tuple[int, int], float]) -> list[dict] | None:
+    """Each of `n` teams' chance to win its group and to end in the first two: [{"first", "top2"}, ...].
+
+    won: {(i, j): the winner} of the matches played; chance: {(i, j): the chance that i beats j} of the others
+    (i < j in both). Every way the open matches can end counts by its probability. Teams that stay equal (a
+    circle of three) share their places equally: the sets and games that would decide it are not predicted.
+    None when a match has neither (a team without a rating)."""
+    pairs = [(i, j) for i in range(n) for j in range(i + 1, n)]
+    open_ = [p for p in pairs if p not in won]
+    if any(chance.get(p) is None for p in open_):
+        return None
+    done = {(w, i + j - w) for (i, j), w in won.items()}
+    if len(open_) <= POOL_MAX_OPEN:
+        runs = itertools.product((True, False), repeat=len(open_))
+    else:
+        rng = np.random.default_rng(1)
+        runs = rng.random((POOL_SAMPLES, len(open_))) < [chance[p] for p in open_]
+    out = [{"first": 0.0, "top2": 0.0} for _ in range(n)]
+    for run in runs:
+        weight, beat = 1.0 if len(open_) <= POOL_MAX_OPEN else 1.0 / POOL_SAMPLES, set(done)
+        for (i, j), first_wins in zip(open_, run):
+            if len(open_) <= POOL_MAX_OPEN:
+                weight *= chance[(i, j)] if first_wins else 1 - chance[(i, j)]
+            beat.add((i, j) if first_wins else (j, i))
+        place = 0
+        for block in _pool_order(list(range(n)), beat):
+            for t in block:
+                out[t]["first"] += weight * max(0, min(1 - place, len(block))) / len(block)
+                out[t]["top2"] += weight * max(0, min(2 - place, len(block))) / len(block)
+            place += len(block)
+    return out
+
+
+def pool_view(draw: dict, players: dict[str, dict], chance) -> dict:
+    """A stored group (`parser.DrawPage.to_json`) with everybody's chances.
+
+    players: {player key: {"name", "player_id", "rating"}} of the registered players; chance(team a, team b)
+    -> (win chance of a, the same on form or None), each team a list of two such players.
+    Returns {"teams": [{"players", "won", "lost", "first", "top2", "first_form"}, ...] best chance first,
+    "matches": [{"a", "b" (places in teams), "at", "winner", "sets", "chance", "form"}, ...] every pair once, by
+    time, "complete"}. When all matches are played the order is the one on the page (MijnKNLTB's standings,
+    which also know the sets and games), with a chance of 1 or 0."""
+    teams = [[players.get(p["key"]) or {"name": p["name"], "player_id": None, "rating": None} for p in t]
+             for t in draw["teams"]]
+    n = len(teams)
+    listed = {(min(m["a"], m["b"]), max(m["a"], m["b"])): m for m in draw["matches"]}
+    matches, won, on_rating, on_form = [], {}, {}, {}
+    for i, j in itertools.combinations(range(n), 2):
+        m = listed.get((i, j), {"a": i, "b": j, "at": None, "winner": None, "sets": []})
+        sets = [tuple(s) if m["a"] == i else tuple(s)[::-1] for s in m["sets"]]
+        winner = None if m["winner"] is None else (m["a"], m["b"])[m["winner"] - 1]
+        p = f = None
+        if winner is not None:
+            won[(i, j)] = winner
+        elif all(len(t) == 2 and all(x["rating"] is not None for x in t) for t in (teams[i], teams[j])):
+            p, f = chance(teams[i], teams[j])
+        on_rating[(i, j)], on_form[(i, j)] = p, p if f is None else f
+        matches.append({"a": i, "b": j, "at": m["at"], "winner": winner, "sets": sets, "chance": p, "form": f})
+    complete = len(won) == len(matches)
+    if complete:
+        first = form = [{"first": float(i == 0), "top2": float(i < 2)} for i in range(n)]
+    else:
+        first, form = pool_forecast(n, won, on_rating), pool_forecast(n, won, on_form)
+    if all(m["form"] is None for m in matches if m["winner"] is None):
+        form = None
+    out = [{"players": t, "won": sum(w == i for w in won.values()),
+            "lost": sum(i in pair and w != i for pair, w in won.items()),
+            "first": first[i]["first"] if first else None, "top2": first[i]["top2"] if first else None,
+            "first_form": form[i]["first"] if form else None} for i, t in enumerate(teams)]
+    order = sorted(range(n), key=lambda i: -(out[i]["top2"] + 2 * out[i]["first"])) if first and not complete else range(n)
+    place = {i: k for k, i in enumerate(order)}
+    for m in matches:
+        m["a"], m["b"] = place[m["a"]], place[m["b"]]
+        m["winner"] = None if m["winner"] is None else place[m["winner"]]
+    return {"teams": [out[i] for i in order], "complete": complete,
+            "matches": sorted(matches, key=lambda m: (m["at"] is None, m["at"] or "", m["a"], m["b"]))}
 
 
 def _side_matches(tables: dict[int, pd.DataFrame]) -> pd.DataFrame:
