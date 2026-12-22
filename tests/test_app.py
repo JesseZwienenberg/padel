@@ -505,6 +505,34 @@ async def test_scouting_group_from_a_tournament_page(filled_db, category_page, u
     await user.should_see(marker="tournament-upload")
 
 
+async def test_group_of_the_draw_shows_chances_and_opens_a_report(mixed_db, category_page, user: User):
+    """The page of a group, uploaded on Scouting: my group on top, with everybody's chances."""
+    from test_draw import draw_html
+    page = copy.deepcopy(category_page)
+    c = kit.ctx()
+    me, mate = c.name(c.me_id), c.name(int(c.table(c.me_id)["partner_id"].mode().iloc[0]))
+    for p, name in zip(page.entries[0].players, (me, mate)):
+        p.name = name
+    with db.session_scope(mixed_db) as s:
+        importer.import_category(s, page)
+    kit.refresh()
+    teams = [[(p.url.rsplit("=", 1)[1], p.name) for p in e.players] for e in page.entries[:4]]
+    html = draw_html(teams, [(1, 0, "di 24-11-2026 18:00", [], None), (2, 3, "", [(6, 3), (6, 4)], 1)])
+    await user.open("/scouting")
+    upload = next(iter(user.find(marker="tournament-upload").elements))
+    await upload.handle_uploads([ui.upload.SmallFileUpload("c.html", "text/html", html.encode())])
+    await user.should_see("Groep C of HD5: 4 teams.", retries=100)
+    await user.should_see("My group")
+    pool = next(iter(user.find(marker="pool").elements))
+    assert sum(r["first"] for r in pool.rows) == pytest.approx(1)
+    assert [r["vs_us"] for r in pool.rows].count(None) == 1 and "virtual-scroll" not in pool.props
+    games = next(iter(user.find(marker="pool-matches").elements)).rows
+    assert len(games) == 6 and games[0]["team1"].startswith(me) and games[0]["time"] == "18:00"
+    other = next(r["_i"] for r in pool.rows if r["vs_us"])
+    user.find(marker="pool").trigger("report", other)
+    await user.should_see("Win chance on form", retries=100)
+
+
 async def test_team_report_opens_from_the_pairs_table(mixed_db, user: User):
     """Tap a pair: their record, our meetings, common opponents and latest matches."""
     c = kit.ctx()

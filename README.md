@@ -248,7 +248,11 @@ The round icons at the top right (a menu button on a phone) lead to:
   group is collected on profiel.knltb.nl. Saving the page by hand and uploading it still works, without
   those matches. Per player the roster shows whether their own rating page is imported, when, and
   whether it is out of date, with a link to open their page yourself (the app never contacts
-  MijnKNLTB). Do it again when more teams have registered: the group is updated. "Teams
+  MijnKNLTB). Do it again when more teams have registered: the group is updated.
+  Once the draw is made, the bookmark also brings the groups of the category (Groep A, B, ...): *My group* then
+  shows every team's chance to win it and to end in the first two (on the ratings and on form), your win chance
+  against each, and the schedule with the results. To update only the groups, start the bookmark on the page of a
+  group (a few seconds), or save that page and upload it. "Teams
   against me" puts every registered team against you and your partner: win chance, the win chance on form
   (everyone's form rating, over their last 10 rated matches, in place of their rating), the rating gap between
   the two of them, and what a normal win or loss would do to your rating. Tap a pair for the *team report*: who

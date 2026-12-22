@@ -318,7 +318,7 @@ def test_groups_are_stored_and_edited(db_url, late_round_page):
         db.set_group_members(s, gid, ids[:3] + [10 ** 9])             # an unknown player id is ignored
     with db.session_scope(db_url) as s:
         assert db.load_groups(s) == {gid: {"name": "HD5", "members": sorted(ids[:3]), "roster": [],
-                                               "roster_at": None, "starts_on": None}}
+                                               "roster_at": None, "starts_on": None, "draws": []}}
         db.set_group_members(s, gid, ids[1:4])
     with db.session_scope(db_url) as s:
         assert db.load_groups(s)[gid]["members"] == sorted(ids[1:4])

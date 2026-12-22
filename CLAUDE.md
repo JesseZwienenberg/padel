@@ -355,6 +355,16 @@ loader in `db.py` → use it.
   hand, without a player's matches keeps the ones stored before (`import_category`). The fixture
   `made_up_category_bundle.html` is the made-up category page in this format; `test_fixtures_are_made_up`
   also checks the names in its matches.
+- **The groups of the draw** (`groups.draws`, JSON, migration 0009). `parser.parse_draws` reads a group's page
+  (`/tournament/<id>/draw/<n>`): teams from the standings table (heads "Spelers" and "Pt"; without it, a knock-out
+  draw, nothing), matches with time and result from the `div.match` blocks (a bye has one side without links; one
+  not played has no winner). The category run fetches every draw linked on the category page
+  (`<section class="padel-app-draw">`); started on a draw page, the bookmark reads the groups in that page's menu
+  only (`groupsOnly`). `importer.import_draws` finds the category by player keys (more than half must be registered
+  there: a mixed group shares players with a men's one). `metrics.pool_view` / `pool_forecast`: every outcome of the
+  open matches by its probability; order = wins, then the matches between equals, a circle shares its places
+  (an assumption, not KNLTB's sets-and-games rule); a finished group keeps the page's order. The made-up page for
+  tests is `tests/test_draw.draw_html`.
 - **A new table** is picked up by `scripts/migrate_to_cloud.py` automatically (it copies every
   model in `db.Base.metadata`, parents first); give it a primary key.
 - **Cold starts.** Online, the first request after a quiet spell starts the app (a few seconds,
