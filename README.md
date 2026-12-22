@@ -249,8 +249,11 @@ The round icons at the top right (a menu button on a phone) lead to:
   those matches. Per player the roster shows whether their own rating page is imported, when, and
   whether it is out of date, with a link to open their page yourself (the app never contacts
   MijnKNLTB). Do it again when more teams have registered: the group is updated. "Teams
-  against me" puts every registered team against you and your partner: expected score, win chance and
-  what a normal win or loss would do to your rating. A group can also be made by hand (your club,
+  against me" puts every registered team against you and your partner: win chance, the win chance on form
+  (everyone's form rating, over their last 10 rated matches, in place of their rating), the rating gap between
+  the two of them, and what a normal win or loss would do to your rating. Tap a pair for the *team report*: who
+  is the weaker one, their record together and how they play as a pair compared with their ratings, your and
+  your partner's earlier meetings with them, common opponents, and their latest matches. A group can also be made by hand (your club,
   people you know) by picking players or pasting names; then "Pairs against me" lists the pairs in the
   group who have played together.
 - **Partners**, **Opponents**, **Records**, **Time**: the aggregations of SPEC §6. Records has the
