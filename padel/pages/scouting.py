@@ -10,7 +10,12 @@ from padel.core import theme
 
 PLAYER_COLS = ["player", "rating_now", "rating_date", "history", "matches", "win_pct", "last10_win_pct",
                "form_rating", "form_offset", "vs_me", "with_me"]
-PAIR_COLS = ["pair", "together", "opp_avg", "expected", "win_chance", "gain_if_won", "gain_if_lost"]
+PAIR_COLS = ["pair", "together", "opp_avg", "gap", "win_chance", "form_chance", "expected", "gain_if_won",
+             "gain_if_lost"]
+REPORT_PLAYER_COLS = ["player", "rating_now", "form_rating", "form_offset", "last10_win_pct", "win_pct", "matches",
+                      "last_played", "vs_me", "with_me"]
+REPORT_MATCH_COLS = ["date", "result", "sets", "partner", "opponents", "gain"]
+REPORT_LATEST = 5       # matches per list in a team report
 ROSTER_COLS = ["team", "seed", "player", "page_url", "state", "imported_at", "last_match", "rating_listed",
                "rating_now", "matches", "club"]
 ROSTER_LABELS = {"team": "Team", "seed": "Seed", "player": "Player", "club": "Club", "rating_listed": "Rating on list",
@@ -176,7 +181,7 @@ def _scouting() -> None:
         if not members:
             return
         _players(rows, members)
-        _pairs(c, members, state, remember, roster)
+        _pairs(c, members, state, remember, rows, roster)
 
     body()
     if from_site and "upload" in refs:     # the category page sent by the bookmark goes to the uploader
@@ -254,7 +259,8 @@ def _players(rows: pd.DataFrame, members: list[int]) -> None:
                  "listed.").classes("ph-muted text-sm")
 
 
-def _pairs(c: kit.Ctx, members: list[int], state: dict, remember, roster: pd.DataFrame | None = None) -> None:
+def _pairs(c: kit.Ctx, members: list[int], state: dict, remember, rows: pd.DataFrame,
+           roster: pd.DataFrame | None = None) -> None:
     """Me and a partner against the pairs of the group: the registered teams when the group comes from
     a tournament page, else the pairs who have played together in the database."""
     if c.me_id is None:
@@ -265,6 +271,8 @@ def _pairs(c: kit.Ctx, members: list[int], state: dict, remember, roster: pd.Dat
     latest = metrics.latest_ratings(c.raw).set_index("player_id")["rating"]
     genders = c.players.set_index("player_id")["gender"].to_dict()
     partners = {pid: label for pid, label in labels.items() if pid != me}
+    form = dict(zip(rows["player_id"], rows["form_rating"]))      # of me and my partner: added in table()
+    form[me] = metrics.performance_offsets(mine)["form_rating"]
     teams = metrics.roster_teams(roster) if roster is not None else None
     my_team = next((t for t in teams or [] if any(p["player_id"] == me for p in t["players"])), None)
     picked = {"partner": state["partner"]}
@@ -277,20 +285,25 @@ def _pairs(c: kit.Ctx, members: list[int], state: dict, remember, roster: pd.Dat
     if teams is not None:
         theme.heading("Teams against me",
                       "Every registered team against me and the partner chosen here. A player's rating is the "
-                      "one on the list, unless the database has a newer one. Expected score and win chance "
-                      "are before the match; the last two columns are what a normal win or loss would do to "
-                      "my rating.")
+                      "one on the list, unless the database has a newer one. Tap a pair for the team report. "
+                      "'On form' is the win chance when everyone plays as in their last 10 matches; the last two "
+                      "columns are what a normal win or loss would do to my rating.")
     else:
         theme.heading("Pairs against me",
                       "The pairs in this group who have played together in the database, against me and the "
-                      "partner chosen here. Expected score and win chance are before the match; the last two "
-                      "columns are what a normal win or loss would do to my rating.")
+                      "partner chosen here. Tap a pair for the team report. 'On form' is the win chance when "
+                      "everyone plays as in their last 10 matches; the last two columns are what a normal win or "
+                      "loss would do to my rating.")
     g = lambda pid: genders.get(pid) if genders.get(pid) in ("M", "F") else None      # noqa: E731
 
     def outlook(partner: int, a: dict, b: dict) -> dict:
         """a, b: {"player_id" (or None), "rating"} of the two opponents."""
-        o = metrics.pair_outlook([latest[me], latest[partner]], [a["rating"], b["rating"]],
-                                 ([g(me), g(partner)], [g(a["player_id"]), g(b["player_id"])]), c.c, c.win_k)
+        sexes = ([g(me), g(partner)], [g(a["player_id"]), g(b["player_id"])])
+        o = metrics.pair_outlook([latest[me], latest[partner]], [a["rating"], b["rating"]], sexes, c.c, c.win_k)
+        o["form_chance"] = metrics.form_win_chance([(latest[p], form.get(p)) for p in (me, partner)],
+                                                   [(x["rating"], form.get(x["player_id"])) for x in (a, b)],
+                                                   sexes, c.c, c.win_k)
+        o["gap"] = abs(a["rating"] - b["rating"])
         both = a["player_id"] is not None and b["player_id"] is not None
         return {**o, "whatif": f"/whatif?a={me},{partner}&b={a['player_id']},{b['player_id']}" if both else None}
 
@@ -300,8 +313,10 @@ def _pairs(c: kit.Ctx, members: list[int], state: dict, remember, roster: pd.Dat
         if partner is None or me not in latest.index or partner not in latest.index:
             theme.note("Nothing to show yet: my partner has no rating in the database.")
             return
+        if partner not in form:
+            form[partner] = metrics.performance_offsets(c.table(partner))["form_rating"]
         together = metrics.group_pairs(c.raw, [m for m in members if m not in (me, partner)])
-        out, cols, labels_ = [], PAIR_COLS, {}
+        out, cols = [], PAIR_COLS
         if teams is not None:
             cols = ["team", "seed"] + PAIR_COLS if roster["seed"].notna().any() else ["team"] + PAIR_COLS
             n_together = {(r.p1_id, r.p2_id): r.matches for r in together.itertuples()}
@@ -316,24 +331,36 @@ def _pairs(c: kit.Ctx, members: list[int], state: dict, remember, roster: pd.Dat
                 ids = sorted(p["player_id"] for p in ps) if all(p["player_id"] is not None for p in ps) else None
                 out.append({"team": t["team"], "seed": t["seed"], "pair": f"{ps[0]['name']} / {ps[1]['name']}",
                             "together": n_together.get(tuple(ids), 0) if ids else None,
-                            **outlook(partner, ps[0], ps[1])})
+                            "players": ps, **outlook(partner, ps[0], ps[1])})
             if skipped:
                 ui.label(f"{skipped} team(s) without a rating on the list are left out.").classes("ph-muted text-sm")
         else:
             for r in together.itertuples():
                 if r.p1_id not in latest.index or r.p2_id not in latest.index:
                     continue
-                out.append({"pair": f"{r.p1} / {r.p2}", "together": r.matches, **outlook(
-                    partner, {"player_id": r.p1_id, "rating": latest[r.p1_id]},
-                    {"player_id": r.p2_id, "rating": latest[r.p2_id]})})
+                ps = [{"name": r.p1, "player_id": r.p1_id, "rating": latest[r.p1_id]},
+                      {"name": r.p2, "player_id": r.p2_id, "rating": latest[r.p2_id]}]
+                out.append({"pair": f"{r.p1} / {r.p2}", "together": r.matches, "players": ps,
+                            **outlook(partner, *ps)})
         if not out:
             theme.note("No pairs to show yet: nobody in this group has played together in the database.")
             return
-        df = pd.DataFrame(out).sort_values("opp_avg")
+        out.sort(key=lambda r: r["opp_avg"])
+        df = pd.DataFrame(out)
         t = kit.table(df, cols + ["whatif"], height=620,
                       labels={"team": "Team", "seed": "Seed", "pair": "Pair", "together": "Matches together",
-                              "opp_avg": "Their avg", "whatif": ""},
-                      formats={"team": "int", "seed": "int", "together": "int", "opp_avg": "f4", "whatif": None})
+                              "opp_avg": "Their avg", "gap": "Rating gap", "form_chance": "On form", "whatif": ""},
+                      formats={"team": "int", "seed": "int", "together": "int", "opp_avg": "f4", "gap": "f2",
+                               "form_chance": "pct", "whatif": None})
+        t.props(remove="virtual-scroll")     # with it, $parent in a cell is not the table: the tap gets lost
+        t.add_slot("body-cell-pair", """
+            <q-td :props="props"><a class="ph-link" href="#" role="button"
+              @click.prevent="$parent.$emit('report', props.row._i)">{{ props.value }}</a></q-td>""")
+
+        async def report(e) -> None:
+            await _team_report(c, me, partner, out[int(e.args)], rows)
+
+        t.on("report", report)
         # every score of this matchup in the What-if calculator
         t.add_slot("body-cell-whatif", """
             <q-td :props="props"><a v-if="props.value" class="ph-link" :href="props.value">all scores</a></q-td>""")
@@ -348,3 +375,113 @@ def _pairs(c: kit.Ctx, members: list[int], state: dict, remember, roster: pd.Dat
                               on_change=set_partner).props(
         "outlined dense options-dense").style("max-width:380px").classes("w-full").mark("my-partner"))
     table()
+
+
+async def _team_report(c: kit.Ctx, me: int, partner: int, team: dict, rows: pd.DataFrame) -> None:
+    """Everything the database knows of one pair of opponents, in a dialog. team: a row of the pairs table."""
+    known = [p["player_id"] for p in team["players"] if p["player_id"] is not None]
+    with ui.dialog().props("maximized") as dialog, ui.card().classes("w-full items-stretch").mark("team-report"):
+        with ui.element("div").classes("w-full").style("max-width:1100px;margin:0 auto"):
+            with ui.row().classes("w-full items-start justify-between no-wrap"):
+                with ui.element("div"):
+                    theme.heading(team["pair"], f"Against {c.name(me)} / {c.name(partner)}")
+                ui.button(icon="close", color=None, on_click=dialog.close).props(
+                    'flat round aria-label="Close"').mark("team-report-close")
+            content = ui.column().classes("w-full gap-3 q-mt-md")
+            with content:
+                ui.spinner(size="lg")
+    dialog.on("hide", dialog.delete)
+    dialog.open()
+
+    def work() -> dict:
+        return metrics.team_report({p: c.table(p) for p in (me, partner)}, tables)
+
+    tables = await run.io_bound(lambda: {p: c.table(p) for p in known})
+    r = await run.io_bound(work)
+    if dialog.is_deleted:       # closed before it was ready
+        return
+    content.clear()
+    with content:
+        _report_body(c, me, partner, team, rows, tables, r)
+
+
+def _report_body(c: kit.Ctx, me: int, partner: int, team: dict, rows: pd.DataFrame, tables: dict, r: dict) -> None:
+    together, players = r["together"], team["players"]
+    pct = lambda v: kit.format_value(v, "pct")      # noqa: E731
+    with theme.grid():
+        theme.metric("Win chance", pct(team["win_chance"]), "on the ratings")
+        shift = None if team["form_chance"] is None else round(100 * (team["form_chance"] - team["win_chance"]))
+        theme.metric("Win chance on form", pct(team["form_chance"]),
+                     "too few rated matches of them" if shift is None else "same as on the ratings" if not shift else
+                     f"{abs(shift)} points {'better' if shift > 0 else 'worse'} for us",
+                     tone=None if not shift else "win" if shift > 0 else "loss",
+                     help="With the form rating (last 10 rated matches, at least 5) of all four players instead of "
+                          "their rating. Someone without a form rating counts with their rating. Ten matches is "
+                          "not many: read it as a hint.")
+        weak, strong = sorted(players, key=lambda p: -p["rating"])
+        theme.metric("Rating gap", kit.format_value(team["gap"], "f2"),
+                     f"{weak['name']} is the weaker one" if team["gap"] >= 0.005 else "equally rated",
+                     help="Between the two of them, on their ratings now.")
+        form = dict(zip(rows["player_id"], rows["form_rating"]))
+        fw, fs = form.get(weak["player_id"]), form.get(strong["player_id"])
+        if kit.is_set(fw) and kit.is_set(fs):
+            low = weak if fw >= fs else strong
+            theme.metric("Gap on form", kit.format_value(abs(fw - fs), "f2"),
+                         f"{low['name']} is the weaker one" if abs(fw - fs) >= 0.005 else "equal on form",
+                         help="Between their form ratings.")
+        else:
+            theme.metric("Gap on form", "–", "needs 5 rated matches of both")
+        theme.metric("Their record together", metrics.wl(together) if len(together) else "–",
+                     f"last on {together['date'].max():%d-%m-%Y}" if len(together) else "never played together here")
+        x = r["pair_offset"]
+        theme.metric("As a pair vs their ratings", kit.format_value(x, "chg2"),
+                     f"needs {metrics.FORM_MIN_MATCHES} rated matches together" if x is None else
+                     "better together than their ratings" if x <= -0.005 else
+                     "worse together than their ratings" if x >= 0.005 else "exactly at their ratings",
+                     help="How far from their ratings they played in their matches together. Negative = stronger.")
+
+    missing = [p["name"] for p in players if p["player_id"] is None]
+    if missing:
+        theme.note(f"Not in the database yet: {', '.join(missing)}. Import the group's matches to see more.")
+    imported = set(c.seasons["player_id"]) if len(c.seasons) else set()
+    partial = [p["name"] for p in players if p["player_id"] is not None and p["player_id"] not in imported]
+    if partial:
+        ui.label(f"Of {' and '.join(partial)} only the matches on other players' pages are known.").classes(
+            "ph-muted text-sm")
+
+    theme.heading("The two players")
+    kit.table(rows[rows["player_id"].isin(tables)], REPORT_PLAYER_COLS)
+
+    meetings = r["meetings"]
+    theme.heading("Earlier meetings", "Matches of me or my partner against either of them, from our side.")
+    if len(meetings):
+        pair = meetings[meetings["both"]]
+        parts = [(f"Against the two of them: {metrics.wl(pair)}", pair),
+                 (f"Against one of them: {metrics.wl(meetings[~meetings['both']])}", meetings[~meetings["both"]])]
+        for title, part in parts:
+            if len(part):
+                ui.label(title).classes("text-sm")
+                kit.match_table(metrics.newest_first(part).assign(
+                    player=[c.name(ids[0]) for ids in metrics.newest_first(part)["who_ids"]],
+                    player_id=[ids[0] for ids in metrics.newest_first(part)["who_ids"]]),
+                    ["date", "result", "sets", "player", "partner", "opponents"], height=360)
+    else:
+        ui.label("None in the database.").classes("ph-muted text-sm")
+
+    common = r["common"]
+    theme.heading("Common opponents", "Opponents both sides have faced, with any partner: wins-losses and the share "
+                                      "of the games won.")
+    if len(common):
+        kit.table(common, ["opponent", "us", "them", "us_games", "them_games"], height=360,
+                  labels={"us": "We", "them": "They", "us_games": "Our games %", "them_games": "Their games %"},
+                  formats={"us": None, "them": None, "us_games": "pct0", "them_games": "pct0"})
+    else:
+        ui.label("None in the database.").classes("ph-muted text-sm")
+
+    theme.heading("Their latest matches")
+    lists = [("Together", together)] if len(together) else []
+    lists += [(c.name(pid), t) for pid, t in tables.items()]
+    for title, t in lists:
+        with ui.expansion(f"{title} · {metrics.wl(t) if len(t) else 'no matches'}",
+                          value=title == "Together").classes("w-full ph-card"):
+            kit.match_table(metrics.newest_first(t).head(REPORT_LATEST), REPORT_MATCH_COLS)

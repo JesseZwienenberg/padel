@@ -505,6 +505,26 @@ async def test_scouting_group_from_a_tournament_page(filled_db, category_page, u
     await user.should_see(marker="tournament-upload")
 
 
+async def test_team_report_opens_from_the_pairs_table(mixed_db, user: User):
+    """Tap a pair: their record, our meetings, common opponents and latest matches."""
+    c = kit.ctx()
+    r = metrics.newest_first(c.table(c.me_id)).iloc[0]
+    with db.session_scope(mixed_db) as s:
+        gid = db.create_group(s, "HD5")
+        db.set_group_members(s, gid, [int(r["opp1_id"]), int(r["opp2_id"])])
+    kit.refresh()
+    await user.open("/scouting")
+    t = next(iter(user.find(marker="pairs").elements))
+    assert {"gap", "win_chance", "form_chance"} <= {col["name"] for col in t.columns}
+    assert "virtual-scroll" not in t.props      # it would swallow the tap (no test here runs JavaScript)
+    user.find(marker="pairs").trigger("report", 0)
+    await user.should_see(marker="team-report")
+    await user.should_see("Win chance on form", retries=100)
+    for text in ("Rating gap", "Their record together", "Earlier meetings", "Against the two of them",
+                 "Common opponents", "Their latest matches"):
+        await user.should_see(text)
+
+
 async def test_tournament_page_saved_as_one_file(filled_db, user: User):
     """A category page saved as .mht (a phone's "save page") makes the group; both upload fields take .mht."""
     from conftest import FIXTURE, as_mhtml

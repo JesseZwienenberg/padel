@@ -1681,6 +1681,66 @@ def pair_outlook(my_team, opponents, genders=None, c: rating.GenderC = 0.0,
             "gain_if_won": win.gain_a + 0.0, "gain_if_lost": loss.gain_a + 0.0}
 
 
+def form_win_chance(my_team, opponents, genders=None, c: rating.GenderC = 0.0,
+                    win_k: float = rating.WIN_CHANCE_K) -> float | None:
+    """The win chance with every player's form rating in place of their rating. my_team / opponents: two
+    (rating, form rating or None) each. A player with too few rated matches for a form rating counts with
+    their rating; None when that goes for both opponents (then it would say nothing about them)."""
+    known = lambda v: v is not None and pd.notna(v)      # noqa: E731
+    if not any(known(form) for _, form in opponents):
+        return None
+    use = [[form if known(form) else r for r, form in team] for team in (my_team, opponents)]
+    return pair_outlook(use[0], use[1], genders, c, win_k)["win_chance"]
+
+
+def _side_matches(tables: dict[int, pd.DataFrame]) -> pd.DataFrame:
+    """The matches of a pair's two players ({player id: their match table}), each match once, without the
+    ones in which they faced each other. `who_ids`: which of the two played in it."""
+    ids = list(tables)
+    parts = []
+    for pid, t in tables.items():
+        rivals = [i for i in ids if i != pid]
+        t = t[~(t["opp1_id"].isin(rivals) | t["opp2_id"].isin(rivals))]
+        parts.append(t.assign(who_ids=[(pid, int(m)) if m in rivals else (pid,) for m in t["partner_id"]]))
+    parts = [t for t in parts if len(t)]
+    if not parts:
+        return next(iter(tables.values())).iloc[0:0].assign(who_ids=[]) if tables else pd.DataFrame()
+    return pd.concat(parts, ignore_index=True).drop_duplicates("match_id").reset_index(drop=True)
+
+
+def team_report(ours: dict[int, pd.DataFrame], theirs: dict[int, pd.DataFrame]) -> dict:
+    """What the database knows of a pair of opponents. ours / theirs: {player id: match table} of me and my
+    partner, and of the opponents who are in the database (one or two).
+
+    together: their matches as a pair; pair_offset: how far from their ratings they played in those (negative =
+    better, None under FORM_MIN_MATCHES rated ones); meetings: the matches of me or my partner against either of
+    them, from our side (`who_ids`: which of us played, `both`: against the two of them as a pair); common:
+    opponents both sides have faced, with the record of each side (`us`, `them`) and the games won."""
+    ids = list(theirs)
+    first = theirs[ids[0]] if ids else pd.DataFrame()
+    together = first[first["partner_id"] == ids[1]] if len(ids) == 2 else first.iloc[0:0]
+    rated = together.dropna(subset=["score_s", "team_avg", "opp_avg"]) if len(together) else together
+    offset = (rating.period_performance_offset(list(rated["team_avg"]), list(rated["opp_avg"]), list(rated["score_s"]))
+              if len(rated) >= FORM_MIN_MATCHES else None)
+    us, them = _side_matches(ours), _side_matches(theirs)
+    meetings = us[us["opp1_id"].isin(ids) | us["opp2_id"].isin(ids)] if len(us) else us
+    if len(meetings):
+        meetings = meetings.assign(both=(meetings["opp1_id"].isin(ids) & meetings["opp2_id"].isin(ids)))
+    rows = []
+    if len(us) and len(them):
+        a, b = (opponent_stats(t).set_index("opp_id") for t in (us, them))
+        for oid in (set(a.index) & set(b.index)) - set(ours) - set(theirs):
+            x, y = a.loc[oid], b.loc[oid]
+            rows.append({"opp_id": int(oid), "opponent": x["opponent"],
+                         "us": f"{int(x['wins'])}-{int(x['losses'])}", "us_games": x["games_won_pct"],
+                         "them": f"{int(y['wins'])}-{int(y['losses'])}", "them_games": y["games_won_pct"],
+                         "_n": min(x["matches"], y["matches"]), "_all": x["matches"] + y["matches"]})
+    common = pd.DataFrame(rows, columns=["opp_id", "opponent", "us", "us_games", "them", "them_games", "_n", "_all"])
+    common = common.sort_values(["_n", "_all", "opponent"], ascending=[False, False, True]).drop(
+        columns=["_n", "_all"]).reset_index(drop=True)
+    return {"together": together, "pair_offset": offset, "meetings": meetings, "common": common}
+
+
 def head_to_head_records(my_table: pd.DataFrame, player_ids) -> pd.DataFrame:
     """Per player: my record against them ('2-1') and with them as partner, from my match table."""
     rows = []

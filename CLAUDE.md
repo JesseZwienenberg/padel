@@ -162,6 +162,13 @@ loader in `db.py` → use it.
   drawing the list again would scroll back to the top. The stars are hidden until "Star players" (`starring`,
   remembered) adds `ph-starring` to the table; the theme then shows them small and faint, with a 32 px tap
   area (negative margins, so the rows keep their height).
+- **A tap inside a table cell** (`$parent.$emit('x', …)` in a cell slot, `t.on("x", …)`) only arrives when the
+  table has no `virtual-scroll`: that wraps the rows in another component. `kit.table` sets it, so take it off
+  (`t.props(remove="virtual-scroll")`, see the pairs table on Scouting). The Python tests cannot see this.
+- **The team report** (Scouting, tap a pair: `scouting._team_report`) is `metrics.team_report(ours, theirs)`:
+  match tables of me and my partner against those of the opponents in the database (0, 1 or 2). Each match counts
+  once per side and matches within a side are left out. `metrics.form_win_chance` is the ordinary win chance with
+  form ratings filled in; someone without one counts with their rating, and it is None when neither opponent has one.
 - **Table rows are copied when the table is made.** Anything a cell slot needs (`_id_<col>`, `_note`)
   must be in the row dicts before `ui.table(...)` is called; adding it afterwards silently does nothing.
 - **Leaderboard rows are kept per player** (`Ctx.leaderboard(min_matches, only)`, `_leaderboards`): a row
