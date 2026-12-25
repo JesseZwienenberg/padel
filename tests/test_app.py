@@ -675,8 +675,7 @@ async def test_whatif_opens_with_the_players_in_the_url(filled_db, user: User):
 
 async def test_leaderboard_builds_many_players_in_the_background(filled_db, user: User, monkeypatch):
     """F12: a big build shows a note at once and the table when it is ready, also on the first load."""
-    from padel.pages import leaderboard
-    monkeypatch.setattr(leaderboard, "SLOW_BUILD_PLAYERS", 0)
+    monkeypatch.setattr(kit, "QUICK_BUILD_PLAYERS", 0)
     await user.open("/leaderboard")
     await user.should_see("2 of 100 players · at least 10 matches", retries=100)
 

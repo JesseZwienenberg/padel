@@ -57,10 +57,9 @@ class Ctx:
 
     def leaderboard(self, min_matches: int = 1, only=None) -> pd.DataFrame:
         """One row per player with every leaderboard stat, for the players with at least `min_matches`
-        matches (and in `only`, when given). The rating formula runs over each player's matches, which is
-        what takes the time, so every player's row is computed once and kept until `refresh()`: only the
-        players asked for are computed, and asking again (another cutoff, the switch "Only my players",
-        coming back to the page) only computes the ones not kept yet."""
+        matches (and in `only`, when given). Every player's row is computed once and kept until
+        `refresh()`: only the players asked for are computed, and asking again (another cutoff, the switch
+        "Only my players", coming back to the page) only computes the ones not kept yet."""
         kept = _leaderboards.setdefault(db.database_url(), {"rows": [], "done": set()})
         wanted = self._board_wanted(min_matches, only)
         todo = wanted - kept["done"]
@@ -80,9 +79,22 @@ class Ctx:
         kept = _leaderboards.get(db.database_url(), {"done": set()})
         return len(self._board_wanted(min_matches, only) - kept["done"])
 
+    def tables(self) -> pd.DataFrame:
+        """Everybody's match table in one long table (`metrics.match_tables`, excluded matches left out),
+        kept until `refresh()`: for the views over all players (pairs, records for everyone)."""
+        url = db.database_url()
+        if url not in _tables:
+            _tables[url] = metrics.match_tables(
+                self.raw, c=self.c, formula_from=self.formula_from, orders=self.orders,
+                annotations=self.annotations, drop_excluded=True, win_k=self.win_k, wins_above=self.wins_above)
+        return _tables[url]
+
+    def tables_ready(self) -> bool:
+        """False when `tables()` still has to work out more matches than fit in the building of a page."""
+        return db.database_url() in _tables or len(self.raw) <= QUICK_BUILD_MATCHES
+
     def player_rows(self, player_ids) -> pd.DataFrame:
-        """The leaderboard rows of just these players (any number of matches), computed for them alone:
-        the full leaderboard takes seconds, a tournament's players a moment."""
+        """The leaderboard rows of just these players (any number of matches), computed for them alone."""
         return metrics.leaderboard(
             self.raw, self.players, c=self.c, formula_from=self.formula_from, orders=self.orders,
             annotations=self.annotations, seasons=self.seasons, win_k=self.win_k, wins_above=self.wins_above,
@@ -110,6 +122,13 @@ class Ctx:
 
 _cache: dict[str, dict] = {}
 _leaderboards: dict[str, dict] = {}      # url -> {"rows": [leaderboard rows], "done": player ids computed}
+_tables: dict[str, pd.DataFrame] = {}    # url -> everybody's match table (Ctx.tables)
+
+# More than this at once is worked out in a worker thread, after the page is sent (see "Never do slow work
+# while a page is being built" in CLAUDE.md). 1,000 players with 3,000 matches take about half a second on
+# a PC and longer on the online server.
+QUICK_BUILD_PLAYERS = 500
+QUICK_BUILD_MATCHES = 1500
 
 
 def _roster_members(data: dict) -> None:
@@ -151,6 +170,7 @@ def refresh() -> None:
     """Call after every write, so the next page render reads fresh data."""
     _cache.clear()
     _leaderboards.clear()
+    _tables.clear()
 
 
 def star_state(player_id) -> str | None:

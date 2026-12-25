@@ -85,6 +85,112 @@ def _num(x):
     return None if x is None or (isinstance(x, float) and np.isnan(x)) else float(x)
 
 
+_TEAM_SLOTS = {1: ("t1p1", "t1p2"), 2: ("t2p1", "t2p2")}
+
+
+def _team_side(r: dict, team: int, c: rating.GenderC, formula_from: str | None, win_k: float,
+               wins_above: str) -> dict:
+    """What a match (a record of db.load_matches_df) is for both players of one team: the columns of the
+    match table that do not depend on which of the two is looking, plus `_offset`, the team's
+    performance offset."""
+    own_slots, opp_slots = _TEAM_SLOTS[team], _TEAM_SLOTS[3 - team]
+    own = [_num(r[f"{s}_rating"]) for s in own_slots]
+    opp_r = [_num(r[f"{s}_rating"]) for s in opp_slots]
+    sets = [(a, b) if team == 1 else (b, a) for a, b in r["sets"]]
+    won = r["winner"] == team
+    games = [rating.set_games(a, b) for a, b in sets]
+    regular = [(a, b) for a, b in sets if not rating.is_super_tiebreak(a, b)]
+    stb = [(a, b) for a, b in sets if rating.is_super_tiebreak(a, b)]
+
+    row = {
+        "match_id": r["match_id"], "date": pd.Timestamp(r["date"]), "season": r["season"],
+        "event": r["event_name"], "draw": r["draw"], "round": r["round"],
+        "event_type": r["event_type"], "location": r.get("location", ""),
+        "opponents": " / ".join(r[f"{s}_name"] for s in opp_slots),
+        "opp1": r[f"{opp_slots[0]}_name"], "opp1_id": r[f"{opp_slots[0]}_id"], "opp1_rating": opp_r[0],
+        "opp2": r[f"{opp_slots[1]}_name"], "opp2_id": r[f"{opp_slots[1]}_id"], "opp2_rating": opp_r[1],
+        "result": "W" if won else "L", "won": bool(won),
+        "sets": " ".join(f"{a}-{b}" for a, b in sets),
+        "games_won": sum(g[0] for g in games), "games_lost": sum(g[1] for g in games),
+        "sets_won": sum(1 for a, b in sets if a > b), "sets_lost": sum(1 for a, b in sets if b > a),
+        "three_setter": len(sets) >= 3,
+        "tiebreaks_won": sum(1 for a, b in regular if (a, b) == (7, 6)),
+        "tiebreaks_lost": sum(1 for a, b in regular if (a, b) == (6, 7)),
+        "super_tiebreak_won": any(a > b for a, b in stb),
+        "super_tiebreak_lost": any(b > a for a, b in stb),
+        "lost_first_set_but_won": bool(won and sets and sets[0][0] < sets[0][1]),
+        "bagels_for": sum(1 for a, b in regular if (a, b) == (6, 0)),
+        "bagels_against": sum(1 for a, b in regular if (a, b) == (0, 6)),
+    }
+    row["game_diff"] = row["games_won"] - row["games_lost"]
+
+    rc = _num(r.get("reported_change"))
+    row["gain"] = None if rc is None else (-rc if won else rc) + 0.0
+
+    for k in ("team_avg", "opp_avg", "rating_diff", "expected", "win_chance", "win_expect", *FORMULA_COLS,
+              "_offset"):
+        row[k] = None
+    row["upset"] = row["bad_loss"] = False
+    row["retired"], row["rated_as"] = _flag(r.get("retired")) is True, None
+    if None not in own and None not in opp_r:
+        genders = ([r[f"{s}_gender"] for s in own_slots], [r[f"{s}_gender"] for s in opp_slots])
+        p = rating.predict(own, opp_r, sets, genders=genders, c=c,
+                           winner="a" if won else "b", reported_winner_change=rc, retired=_flag(r.get("retired")))
+        if p.retired:     # a team retired: the rating counts the rest of the match as lost by it
+            row["retired"] = True
+            row["rated_as"] = " ".join(f"{a}-{b}" for a, b in p.sets_used)
+        row["team_avg"], row["opp_avg"] = p.avg_a, p.avg_b
+        row["rating_diff"] = p.avg_b - p.avg_a
+        row["expected"] = p.expected_a
+        row["win_chance"] = rating.win_chance(row["rating_diff"], win_k)
+        row["win_expect"] = row["expected"] if wins_above == "expected_score" else row["win_chance"]
+        row["upset"] = bool(won and p.expected_a < 0.5)
+        row["bad_loss"] = bool((not won) and p.expected_a > 0.5)
+        if formula_applies(r["season"], formula_from):
+            row["predicted_gain"] = p.gain_a + 0.0
+            row["mismatch"] = bool(row["gain"] is not None and rating.is_mismatch(row["gain"], p.gain_a))
+            row["performance"] = p.perf_a
+            # from the formula, so 4-decimal rounding of the reported change adds no noise
+            row["clamp_effect"] = p.clamp_a + 0.0
+            row["break_even_margin"] = p.break_even_margin
+            row["score_s"] = p.score_a
+            row["_offset"] = rating.match_performance_offset(p.score_a, p.avg_a, p.avg_b)
+    return row
+
+
+def _player_row(r: dict, slot: str, side: dict, seq, ann) -> dict:
+    """One row of the match table: `side` (see `_team_side`) as the player in `slot` sees it."""
+    partner_slot = next(s for s in _TEAM_SLOTS[1 if slot.startswith("t1") else 2] if s != slot)
+    own_r, partner_r = _num(r[f"{slot}_rating"]), _num(r[f"{partner_slot}_rating"])
+    gain, offset = side["gain"], side["_offset"]
+    row = {**side, "seq": seq, "partner": r[f"{partner_slot}_name"], "partner_id": r[f"{partner_slot}_id"],
+           "partner_rating": partner_r, "own_rating": own_r,
+           "rating_after": None if (gain is None or own_r is None) else own_r - gain,
+           "partner_minus_own": None if side["expected"] is None else partner_r - own_r}
+    if offset is not None:
+        pr = rating.performance_ratings(own_r, partner_r, offset)
+        row["match_perf_rating"], row["player_perf_rating"], row["team_perf_rating"] = pr.shared, pr.player, pr.team
+    row["side"] = ann.side if ann is not None else None
+    row["note"] = ann.note if ann is not None else None
+    row["exclude"] = bool(ann.exclude) if ann is not None else False
+    return row
+
+
+_NUMERIC_COLS = ["partner_rating", "opp1_rating", "opp2_rating", "own_rating", "team_avg", "opp_avg",
+                 "rating_diff", "partner_minus_own", "expected", "win_chance", "win_expect", "gain", "rating_after",
+                 "predicted_gain", "performance", "clamp_effect", "break_even_margin",
+                 "match_perf_rating", "player_perf_rating", "team_perf_rating", "score_s", "seq"]
+
+
+def _match_frame(rows: list[dict], columns: list[str]) -> pd.DataFrame:
+    df = pd.DataFrame(rows, columns=columns)
+    if len(df):
+        for col in _NUMERIC_COLS:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+        df["mismatch"] = df["mismatch"].fillna(False).astype(bool)
+    return df
+
+
 def player_table(raw: pd.DataFrame, player_id: int, c: rating.GenderC = 0.0,
                  formula_from: str | None = DEFAULT_FORMULA_FROM,
                  orders: dict[int, int] | None = None,
@@ -105,163 +211,126 @@ def player_table(raw: pd.DataFrame, player_id: int, c: rating.GenderC = 0.0,
         a = annotations[annotations["player_id"] == player_id]
         ann = {int(r.match_id): r for r in a.itertuples()}
     orders = orders or {}
-
     for r in raw.to_dict("records") if len(raw) else []:
         if r.get("walkover"):
             continue
         slot = next((s for s in ("t1p1", "t1p2", "t2p1", "t2p2") if r[f"{s}_id"] == player_id), None)
         if slot is None:
             continue
-        team = 1 if slot.startswith("t1") else 2
-        own_slots = ["t1p1", "t1p2"] if team == 1 else ["t2p1", "t2p2"]
-        opp_slots = ["t2p1", "t2p2"] if team == 1 else ["t1p1", "t1p2"]
-        partner_slot = next(s for s in own_slots if s != slot)
-
-        own_r, partner_r = _num(r[f"{slot}_rating"]), _num(r[f"{partner_slot}_rating"])
-        opp_r = [_num(r[f"{s}_rating"]) for s in opp_slots]
-        sets = [(a, b) if team == 1 else (b, a) for a, b in r["sets"]]
-        won = r["winner"] == team
-        games = [rating.set_games(a, b) for a, b in sets]
-        regular = [(a, b) for a, b in sets if not rating.is_super_tiebreak(a, b)]
-        stb = [(a, b) for a, b in sets if rating.is_super_tiebreak(a, b)]
-
-        row = {
-            "match_id": r["match_id"], "seq": orders.get(r["match_id"]),
-            "date": pd.Timestamp(r["date"]), "season": r["season"],
-            "event": r["event_name"], "draw": r["draw"], "round": r["round"],
-            "event_type": r["event_type"], "location": r.get("location", ""),
-            "partner": r[f"{partner_slot}_name"], "partner_id": r[f"{partner_slot}_id"],
-            "partner_rating": partner_r,
-            "opponents": " / ".join(r[f"{s}_name"] for s in opp_slots),
-            "opp1": r[f"{opp_slots[0]}_name"], "opp1_id": r[f"{opp_slots[0]}_id"], "opp1_rating": opp_r[0],
-            "opp2": r[f"{opp_slots[1]}_name"], "opp2_id": r[f"{opp_slots[1]}_id"], "opp2_rating": opp_r[1],
-            "own_rating": own_r,
-            "result": "W" if won else "L", "won": bool(won),
-            "sets": " ".join(f"{a}-{b}" for a, b in sets),
-            "games_won": sum(g[0] for g in games), "games_lost": sum(g[1] for g in games),
-            "sets_won": sum(1 for a, b in sets if a > b), "sets_lost": sum(1 for a, b in sets if b > a),
-            "three_setter": len(sets) >= 3,
-            "tiebreaks_won": sum(1 for a, b in regular if (a, b) == (7, 6)),
-            "tiebreaks_lost": sum(1 for a, b in regular if (a, b) == (6, 7)),
-            "super_tiebreak_won": any(a > b for a, b in stb),
-            "super_tiebreak_lost": any(b > a for a, b in stb),
-            "lost_first_set_but_won": bool(won and sets and sets[0][0] < sets[0][1]),
-            "bagels_for": sum(1 for a, b in regular if (a, b) == (6, 0)),
-            "bagels_against": sum(1 for a, b in regular if (a, b) == (0, 6)),
-        }
-        row["game_diff"] = row["games_won"] - row["games_lost"]
-
-        rc = _num(r.get("reported_change"))
-        row["gain"] = None if rc is None else (-rc if won else rc) + 0.0
-        row["rating_after"] = None if (row["gain"] is None or own_r is None) else own_r - row["gain"]
-
-        complete = own_r is not None and partner_r is not None and None not in opp_r
-        for k in ("team_avg", "opp_avg", "rating_diff", "partner_minus_own", "expected", "win_chance",
-                  "win_expect", *FORMULA_COLS):
-            row[k] = None
-        row["upset"] = row["bad_loss"] = False
-        row["retired"], row["rated_as"] = _flag(r.get("retired")) is True, None
-        if complete:
-            genders = ([r[f"{slot}_gender"], r[f"{partner_slot}_gender"]],
-                       [r[f"{s}_gender"] for s in opp_slots])
-            p = rating.predict([own_r, partner_r], opp_r, sets, genders=genders, c=c,
-                               winner="a" if won else "b", reported_winner_change=_num(r.get("reported_change")),
-                               retired=_flag(r.get("retired")))
-            if p.retired:     # a team retired: the rating counts the rest of the match as lost by it
-                row["retired"] = True
-                row["rated_as"] = " ".join(f"{a}-{b}" for a, b in p.sets_used)
-            row["team_avg"], row["opp_avg"] = p.avg_a, p.avg_b
-            row["rating_diff"] = p.avg_b - p.avg_a
-            row["partner_minus_own"] = partner_r - own_r
-            row["expected"] = p.expected_a
-            row["win_chance"] = rating.win_chance(row["rating_diff"], win_k)
-            row["win_expect"] = row["expected"] if wins_above == "expected_score" else row["win_chance"]
-            row["upset"] = bool(won and p.expected_a < 0.5)
-            row["bad_loss"] = bool((not won) and p.expected_a > 0.5)
-            if formula_applies(r["season"], formula_from):
-                row["predicted_gain"] = p.gain_a + 0.0
-                row["mismatch"] = bool(row["gain"] is not None and rating.is_mismatch(row["gain"], p.gain_a))
-                row["performance"] = p.perf_a
-                # from the formula, so 4-decimal rounding of the reported change adds no noise
-                row["clamp_effect"] = p.clamp_a + 0.0
-                row["break_even_margin"] = p.break_even_margin
-                row["score_s"] = p.score_a
-                pr = rating.performance_ratings(own_r, partner_r,
-                                                rating.match_performance_offset(p.score_a, p.avg_a, p.avg_b))
-                row["match_perf_rating"] = pr.shared
-                row["player_perf_rating"], row["team_perf_rating"] = pr.player, pr.team
-
-        a = ann.get(r["match_id"])
-        row["side"] = a.side if a is not None else None
-        row["note"] = a.note if a is not None else None
-        row["exclude"] = bool(a.exclude) if a is not None else False
-        rows.append(row)
-
-    df = pd.DataFrame(rows, columns=TABLE_COLUMNS)
-    if df.empty:
-        return df
-    num_cols = ["partner_rating", "opp1_rating", "opp2_rating", "own_rating", "team_avg", "opp_avg",
-                "rating_diff", "partner_minus_own", "expected", "win_chance", "win_expect", "gain", "rating_after",
-                "predicted_gain", "performance", "clamp_effect", "break_even_margin",
-                "match_perf_rating", "player_perf_rating", "team_perf_rating", "score_s", "seq"]
-    for col in num_cols:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-    df["mismatch"] = df["mismatch"].fillna(False).astype(bool)
-    if drop_excluded:
+        side = _team_side(r, 1 if slot.startswith("t1") else 2, c, formula_from, win_k, wins_above)
+        rows.append(_player_row(r, slot, side, orders.get(r["match_id"]), ann.get(r["match_id"])))
+    df = _match_frame(rows, TABLE_COLUMNS)
+    if drop_excluded and len(df):
         df = df[~df["exclude"]]
     return sort_chronological(df)
+
+
+def match_tables(raw: pd.DataFrame, c: rating.GenderC = 0.0, formula_from: str | None = DEFAULT_FORMULA_FROM,
+                 orders: dict[int, dict[int, int]] | None = None, annotations: pd.DataFrame | None = None,
+                 drop_excluded: bool = False, win_k: float = rating.WIN_CHANCE_K,
+                 wins_above: str = WINS_ABOVE_DEFAULT, only: set[int] | None = None) -> pd.DataFrame:
+    """The match tables of many players in one long table: column `player_id`, then the same columns (and
+    the same numbers) as `player_table`, each player's matches together and in their chronological order.
+
+    Everybody's table in one pass: a match is worked out once per team instead of once per player, which
+    is what makes the leaderboard of a whole database quick. orders: {player id: {match_id: order}};
+    `only`: leave everyone else out."""
+    ann = {}
+    if annotations is not None and len(annotations):
+        ann = {(int(r.match_id), int(r.player_id)): r for r in annotations.itertuples()}
+    orders = orders or {}
+    rows = []
+    for r in raw.to_dict("records") if len(raw) else []:
+        if r.get("walkover"):
+            continue
+        for team, slots in _TEAM_SLOTS.items():
+            who = [(s, int(r[f"{s}_id"])) for s in slots if only is None or r[f"{s}_id"] in only]
+            if not who:
+                continue
+            side = _team_side(r, team, c, formula_from, win_k, wins_above)
+            for slot, pid in who:
+                row = _player_row(r, slot, side, orders.get(pid, {}).get(r["match_id"]), ann.get((r["match_id"], pid)))
+                row["player_id"] = pid
+                rows.append(row)
+    df = _match_frame(rows, ["player_id", *TABLE_COLUMNS])
+    if drop_excluded and len(df):
+        df = df[~df["exclude"]]
+    if df.empty:
+        return df.assign(match_no=[])
+    df = df.sort_values("player_id", kind="mergesort").reset_index(drop=True)
+    starts = np.flatnonzero(np.r_[True, df["player_id"].values[1:] != df["player_id"].values[:-1]])
+    order = _Chronology(df)
+    at = np.concatenate([order.of(lo, hi) for lo, hi in zip(starts, np.r_[starts[1:], len(df)])])
+    df = df.iloc[at].reset_index(drop=True)
+    df["match_no"] = df.groupby("player_id").cumcount() + 1
+    return df
 
 
 CHAIN_TOLERANCE = 0.00015   # two ratings rounded to 4 decimals
 
 
-def _by_date(df: pd.DataFrame) -> pd.DataFrame:
-    """By date; matches on one day by list order where known, else in the order that fits the rating chain."""
-    parts = []
-    for _, g in df.groupby("date", sort=True):
-        if len(g) > 1:
-            if g["seq"].notna().all():
-                g = g.sort_values("seq")
-            elif len(g) <= 6 and g["rating_after"].notna().all():
-                idx = list(g.index)
-                best = min(permutations(idx), key=lambda p: sum(
-                    abs(g.at[p[i], "rating_after"] - g.at[p[i + 1], "own_rating"]) for i in range(len(p) - 1)))
-                g = g.loc[list(best)]
-            else:
-                g = g.sort_values("match_id")
-        parts.append(g)
-    return pd.concat(parts)
+class _Chronology:
+    """The order of a player's matches in a match table (see `sort_chronological`), worked out on plain
+    lists: with a frame per player and per day it was the slowest part of the leaderboard."""
 
+    def __init__(self, df: pd.DataFrame):
+        year = df["season"].map({s: season_start_year(s) or 0 for s in df["season"].unique()})
+        self.year, self.seq = year.tolist(), df["seq"].tolist()
+        self.date = df["date"].tolist()
+        self.match_id = df["match_id"].tolist()
+        self.own, self.after = df["own_rating"].tolist(), df["rating_after"].tolist()
 
-def _merge_unlisted(df: pd.DataFrame) -> pd.DataFrame:
-    """Order when only some matches have the player's own list order.
+    def of(self, lo: int, hi: int) -> list[int]:
+        """The rows lo .. hi (one player's), oldest first."""
+        rows = range(lo, hi)
+        listed = [i for i in rows if self.seq[i] == self.seq[i]]
+        listed.sort(key=lambda i: (self.year[i], self.seq[i]))
+        rest = self._by_date([i for i in rows if self.seq[i] != self.seq[i]])
+        if not listed or not rest:
+            return listed or rest
+        return self._merge_unlisted(listed, rest)
 
-    That happens all the time: the player's page was imported, and later a newer match of theirs
-    arrived on someone else's page. The listed matches keep their list order (it is the order the
-    ratings were processed in, which a date sort breaks: a league round played late is processed in
-    round order). Each unlisted match is slotted in where the rating chain fits (its start rating is
-    the rating after the match before it, and the next match starts where it ends), as close as
-    possible to its place by date; without a fit it goes after the last listed match on or before
-    its date.
-    """
-    listed = df[df["seq"].notna()]
-    listed = listed.assign(_y=listed["season"].map(season_start_year).fillna(0)).sort_values(["_y", "seq"])
-    rows = [r for _, r in listed.drop(columns="_y").iterrows()]
-    for _, m in _by_date(df[df["seq"].isna()]).iterrows():
-        by_date = sum(1 for r in rows if r["date"] <= m["date"])      # after the last match up to its date
-        fits = []
-        if pd.notna(m["own_rating"]):
-            for i in range(1, len(rows) + 1):
-                before = rows[i - 1]["rating_after"]
-                if pd.isna(before) or abs(before - m["own_rating"]) > CHAIN_TOLERANCE:
-                    continue
-                if i < len(rows) and pd.notna(m["rating_after"]) and pd.notna(rows[i]["own_rating"]) \
-                        and abs(rows[i]["own_rating"] - m["rating_after"]) > CHAIN_TOLERANCE:
-                    continue
-                fits.append(i)
-        at = by_date if (by_date in fits or not fits) else min(fits, key=lambda i: abs(i - by_date))
-        rows.insert(at, m)
-    return pd.DataFrame(rows, columns=df.columns).reset_index(drop=True)
+    def _by_date(self, rows: list[int]) -> list[int]:
+        """By date; matches on one day in the order that fits the rating chain."""
+        out = []
+        for _, day in itertools.groupby(sorted(rows, key=self.date.__getitem__), key=self.date.__getitem__):
+            day = list(day)
+            if len(day) > 1:
+                if len(day) <= 6 and all(self.after[i] == self.after[i] for i in day):
+                    day = min(permutations(day), key=lambda p: sum(
+                        abs(self.after[a] - self.own[b]) for a, b in zip(p, p[1:])))
+                else:
+                    day = sorted(day, key=self.match_id.__getitem__)
+            out += day
+        return out
+
+    def _merge_unlisted(self, rows: list[int], unlisted: list[int]) -> list[int]:
+        """Order when only some matches have the player's own list order.
+
+        That happens all the time: the player's page was imported, and later a newer match of theirs
+        arrived on someone else's page. The listed matches keep their list order (it is the order the
+        ratings were processed in, which a date sort breaks: a league round played late is processed in
+        round order). Each unlisted match is slotted in where the rating chain fits (its start rating is
+        the rating after the match before it, and the next match starts where it ends), as close as
+        possible to its place by date; without a fit it goes after the last listed match on or before
+        its date.
+        """
+        own, after = self.own, self.after
+        rows = list(rows)
+        for m in unlisted:
+            by_date = sum(1 for i in rows if self.date[i] <= self.date[m])     # after the last match up to its date
+            fits = []
+            if own[m] == own[m]:
+                for at in range(1, len(rows) + 1):
+                    before = after[rows[at - 1]]
+                    if not abs(before - own[m]) <= CHAIN_TOLERANCE:            # also when it is not known (NaN)
+                        continue
+                    if at < len(rows) and abs(own[rows[at]] - after[m]) > CHAIN_TOLERANCE:
+                        continue
+                    fits.append(at)
+            at = by_date if (by_date in fits or not fits) else min(fits, key=lambda i: abs(i - by_date))
+            rows.insert(at, m)
+        return rows
 
 
 def sort_chronological(df: pd.DataFrame) -> pd.DataFrame:
@@ -275,13 +344,7 @@ def sort_chronological(df: pd.DataFrame) -> pd.DataFrame:
     """
     if df.empty:
         return df
-    if df["seq"].notna().all():
-        out = df.assign(_y=df["season"].map(season_start_year).fillna(0)).sort_values(["_y", "seq"])
-        out = out.drop(columns="_y").reset_index(drop=True)
-    elif df["seq"].notna().any():
-        out = _merge_unlisted(df)
-    else:
-        out = _by_date(df).reset_index(drop=True)
+    out = df.iloc[_Chronology(df).of(0, len(df))].reset_index(drop=True)
     out["match_no"] = np.arange(1, len(out) + 1)
     return out
 
@@ -1149,10 +1212,6 @@ LEADERBOARD_LOWER_FIRST = {
 }
 
 
-def _win_pct(part: pd.DataFrame) -> float:
-    return 100.0 * float(part["won"].mean()) if len(part) else np.nan
-
-
 def wins_above_expected(t: pd.DataFrame) -> float:
     """Wins minus the wins expected before each match (the sum of `win_expect`); NaN without ratings."""
     w = t["win_expect"].dropna()
@@ -1176,50 +1235,111 @@ def performance_offsets(t: pd.DataFrame) -> dict:
     return out
 
 
-def player_summary(t: pd.DataFrame) -> dict:
-    """The leaderboard numbers of one player from their match table (chronological, as `player_table`
-    returns it). Ratings that come from the page header are added by `leaderboard`."""
-    g = group_stats(t.assign(_all=0), "_all").iloc[0]
-    exp = t["expected"].dropna()
-    s = streaks(t[["date", "won"]])      # the two columns it reads: itertuples on the full table is slow
-    ra = t["rating_after"].dropna()
-    own = t["own_rating"].dropna()
-    three = t[t["three_setter"]]
-    ppr, swing = period_performance(t), consistency(t)
-    opponents = pd.concat([t["opp1_id"], t["opp2_id"]])
-    return {
-        "rating_start": float(own.iloc[0]) if len(own) else np.nan,
-        "rating_best": float(ra.min()) if len(ra) else np.nan,      # a lower rating is stronger
-        "rating_worst": float(ra.max()) if len(ra) else np.nan,
-        "matches": int(g["matches"]), "wins": int(g["wins"]), "losses": int(g["losses"]),
-        "win_pct": float(g["win_pct"]),
-        "win_pct_favourite": _win_pct(t[t["expected"] > 0.5]), "win_pct_underdog": _win_pct(t[t["expected"] < 0.5]),
-        "wins_above_expected": wins_above_expected(t),
-        "upsets": int(t["upset"].sum()), "bad_losses": int(t["bad_loss"].sum()),
-        "last10_win_pct": _win_pct(t.tail(10)),
-        "current_streak": s["current_win"] or -s["current_loss"],   # + wins in a row, - losses in a row
-        "longest_win_streak": s["longest_win"],
-        "net_gain": float(g["net_gain"]), "avg_gain": float(t["gain"].mean()),
-        "total_performance": float(g["total_performance"]), "avg_performance": float(g["avg_performance"]),
-        "perf_rating": ppr if ppr is not None else np.nan, **performance_offsets(t),
-        "player_perf_rating": float(g["player_perf_rating"]), "team_perf_rating": float(g["team_perf_rating"]),
-        "consistency": swing if swing is not None else np.nan,
-        "sets_won": int(t["sets_won"].sum()), "sets_lost": int(t["sets_lost"].sum()),
-        "games_won": int(t["games_won"].sum()), "games_lost": int(t["games_lost"].sum()),
-        "games_won_pct": float(g["games_won_pct"]), "avg_game_diff": float(g["avg_game_diff"]),
-        "three_set_matches": len(three), "three_set_win_pct": _win_pct(three),
-        "tiebreaks_won": int(t["tiebreaks_won"].sum()), "tiebreaks_lost": int(t["tiebreaks_lost"].sum()),
-        "stb_won": int(t["super_tiebreak_won"].astype(bool).sum()),
-        "stb_lost": int(t["super_tiebreak_lost"].astype(bool).sum()),
-        "comebacks": int(t["lost_first_set_but_won"].astype(bool).sum()),
-        "bagels_for": int(t["bagels_for"].sum()), "bagels_against": int(t["bagels_against"].sum()),
-        "avg_opp_avg": float(g["avg_opp_avg"]), "avg_partner_rating": float(g["avg_partner_rating"]),
-        "avg_team_avg": float(g["avg_team_avg"]), "avg_expected": float(g["avg_expected"]),
-        "avg_rating_diff": float(t["rating_diff"].mean()),
-        "first_played": t["date"].min(), "last_played": t["date"].max(),
-        "days_played": int(t["date"].dt.normalize().nunique()),
-        "partners_n": int(t["partner_id"].nunique()), "opponents_n": int(opponents.nunique()),
-    }
+def _period_offsets(d: pd.DataFrame, code: np.ndarray, n: int) -> np.ndarray:
+    """`rating.period_performance_offset` of `n` groups at once (`code`: each match's group, 0 .. n - 1),
+    the same bisection on all of them together; NaN for a group without matches."""
+    gap, score = (d["opp_avg"] - d["team_avg"]).to_numpy(float), d["score_s"].to_numpy(float)
+    target = np.bincount(code, weights=score, minlength=n)
+
+    def total(x: np.ndarray) -> np.ndarray:
+        return np.bincount(code, weights=1.0 / (1.0 + np.exp(-rating.K * (gap - x[code]))), minlength=n)
+
+    lo, hi = np.full(n, -12.0), np.full(n, 12.0)       # total() decreases in x
+    at_lo, at_hi = target >= total(lo), target <= total(hi)
+    for _ in range(60):                                 # 24 / 2^60: past what a float can tell apart
+        mid = (lo + hi) / 2.0
+        high = total(mid) > target
+        lo, hi = np.where(high, mid, lo), np.where(high, hi, mid)
+    out = np.where(at_lo, -12.0, np.where(at_hi, 12.0, (lo + hi) / 2.0))
+    return np.where(np.bincount(code, minlength=n) > 0, out, np.nan)
+
+
+def _streaks_by_group(code: np.ndarray, won: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """(current streak: + wins / - losses in a row, longest run of wins) per group. The rows of a group
+    must be together and in chronological order."""
+    first = np.r_[True, (code[1:] != code[:-1]) | (won[1:] != won[:-1])]
+    at = np.flatnonzero(first)
+    length = np.diff(np.r_[at, len(code)])
+    longest = np.zeros(n, int)
+    np.maximum.at(longest, code[at], np.where(won[at], length, 0))
+    current = np.zeros(n, int)
+    current[code[at]] = np.where(won[at], length, -length)      # the last run of a group is written last
+    return current, longest
+
+
+def summaries(t: pd.DataFrame, by: str = "player_id") -> pd.DataFrame:
+    """The leaderboard numbers per group of matches, indexed by `by`: per player from the long table of
+    `match_tables`, or of any other column (a pair). The rows of a group must be together and
+    chronological. The numbers are the ones the other pages work out for one player (`group_stats`,
+    `streaks`, `period_performance`, `performance_offsets`, `consistency`); a test compares them.
+    Ratings that come from the page header are added by `leaderboard`."""
+    code, keys = pd.factorize(t[by])                    # in order of appearance
+    n = len(keys)
+    d = t.assign(_g=code)
+    g = d.groupby("_g", sort=True)
+
+    def per_group(frame: pd.DataFrame, col: str, how: str) -> np.ndarray:
+        return frame.groupby("_g")[col].agg(how).reindex(range(n)).to_numpy(float)
+
+    def total(col: str) -> np.ndarray:
+        return np.bincount(code, weights=t[col].astype(float).to_numpy(), minlength=n).astype(int)
+
+    size = np.bincount(code, minlength=n)
+    wins, games_won, games_lost = total("won"), total("games_won"), total("games_lost")
+    current, longest = _streaks_by_group(code, t["won"].to_numpy(bool), n)
+    expects = d.dropna(subset=["win_expect"])
+    rated = d.dropna(subset=["score_s", "team_avg", "opp_avg", "own_rating"])
+    last = rated.groupby("_g").tail(FORM_MATCHES)
+    x_all = _period_offsets(rated, rated["_g"].to_numpy(), n)
+    x_form = np.where(np.bincount(last["_g"], minlength=n) >= FORM_MIN_MATCHES,
+                      _period_offsets(last, last["_g"].to_numpy(), n), np.nan)
+    own, partner = per_group(rated, "own_rating", "mean"), per_group(rated, "partner_rating", "mean")
+    # the swing around the usual level, see `consistency`
+    level = d.assign(_x=d["match_perf_rating"] - d["own_rating"]).dropna(subset=["_x"])
+    level["_x"] = (level["_x"] - level.groupby("_g")["_x"].transform("median")).abs()
+    opponents = pd.DataFrame({"_g": np.r_[code, code], "id": np.r_[t["opp1_id"], t["opp2_id"]]})
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out = {
+            "rating_start": per_group(d, "own_rating", "first"),
+            "rating_best": per_group(d, "rating_after", "min"),         # a lower rating is stronger
+            "rating_worst": per_group(d, "rating_after", "max"),
+            "rating_after": per_group(d, "rating_after", "last"),
+            "matches": size, "wins": wins, "losses": size - wins, "win_pct": 100.0 * wins / size,
+            "win_pct_favourite": 100.0 * per_group(d[d["expected"] > 0.5], "won", "mean"),
+            "win_pct_underdog": 100.0 * per_group(d[d["expected"] < 0.5], "won", "mean"),
+            "wins_above_expected": per_group(expects, "won", "sum") - per_group(expects, "win_expect", "sum"),
+            "upsets": total("upset"), "bad_losses": total("bad_loss"),
+            "last10_win_pct": 100.0 * per_group(g.tail(10), "won", "mean"),
+            "current_streak": current, "longest_win_streak": longest,
+            "net_gain": per_group(d.assign(gain=d["gain"].fillna(0.0)), "gain", "sum"),
+            "avg_gain": per_group(d, "gain", "mean"),
+            "total_performance": per_group(d.dropna(subset=["performance"]), "performance", "sum"),
+            "avg_performance": per_group(d, "performance", "mean"),
+            "perf_rating": own + x_all, "perf_offset": x_all, "form_offset": x_form,
+            "form_rating": per_group(last, "own_rating", "mean") + x_form,
+            # the player version doubles the team's offset, so over a few matches it runs off the scale
+            "player_perf_rating": np.where(size >= PLAYER_PERF_MIN_MATCHES, own + 2.0 * x_all, np.nan),
+            "team_perf_rating": (own + partner) / 2.0 + x_all,
+            "consistency": np.where(np.bincount(level["_g"], minlength=n) >= CONSISTENCY_MIN_MATCHES,
+                                    per_group(level, "_x", "median"), np.nan),
+            "sets_won": total("sets_won"), "sets_lost": total("sets_lost"),
+            "games_won": games_won, "games_lost": games_lost,
+            "games_won_pct": 100.0 * games_won / (games_won + games_lost),
+            "avg_game_diff": per_group(d, "game_diff", "mean"),
+            "three_set_matches": total("three_setter"),
+            "three_set_win_pct": 100.0 * per_group(d[d["three_setter"].astype(bool)], "won", "mean"),
+            "tiebreaks_won": total("tiebreaks_won"), "tiebreaks_lost": total("tiebreaks_lost"),
+            "stb_won": total("super_tiebreak_won"), "stb_lost": total("super_tiebreak_lost"),
+            "comebacks": total("lost_first_set_but_won"),
+            "bagels_for": total("bagels_for"), "bagels_against": total("bagels_against"),
+            "avg_opp_avg": per_group(d, "opp_avg", "mean"), "avg_partner_rating": per_group(d, "partner_rating", "mean"),
+            "avg_team_avg": per_group(d, "team_avg", "mean"), "avg_expected": per_group(d, "expected", "mean"),
+            "avg_rating_diff": per_group(d, "rating_diff", "mean"),
+            "first_played": g["date"].min().to_numpy(), "last_played": g["date"].max().to_numpy(),
+            "days_played": g["date"].nunique().to_numpy(), "partners_n": g["partner_id"].nunique().to_numpy(),
+            "opponents_n": opponents.groupby("_g")["id"].nunique().to_numpy(),
+        }
+    return pd.DataFrame(out, index=pd.Index(keys, name=by))
 
 
 def current_rating(header, header_seen_at, last_after, last_played) -> tuple[float | None, object]:
@@ -1246,10 +1366,10 @@ def leaderboard(raw: pd.DataFrame, players: pd.DataFrame, c: rating.GenderC = 0.
                 wins_above: str = WINS_ABOVE_DEFAULT, only: set[int] | None = None,
                 finish: bool = True) -> pd.DataFrame:
     """One row per player who played at least `min_matches` matches in `raw`, every stat in
-    `LEADERBOARD_COLUMNS`. A player's rating formula runs over all of their matches, which is what takes
-    the time, so a caller that hides small players anyway passes the cutoff and they are never computed.
+    `LEADERBOARD_COLUMNS`. All players are worked out in one pass over one long table (`match_tables`,
+    `summaries`); a caller that hides small players anyway passes the cutoff and they are left out of it.
 
-    Each player's stats come from the same match table the other pages use (`player_table`, matches
+    Each player's stats come from the same rows the other pages use (`player_table`, matches
     marked 'exclude' left out), so a number here equals that player's number on those pages.
     `rating_now` is the latest page header's rating when this player's page was imported, otherwise
     the rating after their last match, like the Dashboard. Sorted strongest (lowest) rating first;
@@ -1270,27 +1390,22 @@ def leaderboard(raw: pd.DataFrame, players: pd.DataFrame, c: rating.GenderC = 0.
         return pd.DataFrame(columns=cols)
     slots = ("t1p1", "t1p2", "t2p1", "t2p2")
     played = raw[~raw["walkover"].astype(bool)]
-    # row labels of each player's matches, so every player_table call only walks their own matches
-    where = pd.concat([pd.Series(played.index, index=played[f"{s}_id"].values) for s in slots])
+    counts = pd.concat([played[f"{s}_id"] for s in slots]).value_counts()
+    wanted = {int(p) for p, n in counts.items() if n >= min_matches and (only is None or p in only)}
+    t = match_tables(played, c=c, formula_from=formula_from, orders=orders, annotations=annotations,
+                     drop_excluded=True, win_k=win_k, wins_above=wins_above, only=wanted)
+    if t.empty:
+        return pd.DataFrame(columns=cols)
     info = players.set_index("player_id").to_dict("index") if len(players) else {}
-    orders = orders or {}
     header_total = seasons.groupby("player_id")["n_matches"].sum(min_count=1).to_dict() \
         if seasons is not None and len(seasons) else {}
     stored_total = pd.concat([raw[f"{s}_id"] for s in slots]).value_counts().to_dict()    # walkovers included
+    numbers = summaries(t)
     rows = []
-    for pid, labels in where.groupby(level=0):
+    for pid, last_after, last_played in zip(numbers.index, numbers["rating_after"], numbers["last_played"]):
         pid = int(pid)
-        if len(labels) < min_matches or (only is not None and pid not in only):
-            continue
-        t = player_table(played.loc[labels.values], pid, c=c, formula_from=formula_from,
-                         orders=orders.get(pid), annotations=annotations, drop_excluded=True,
-                         win_k=win_k, wins_above=wins_above)
-        if t.empty:
-            continue
         p = info.get(pid, {})
-        last_after = t["rating_after"].dropna()
-        now, as_of = current_rating(p.get("current_rating"), p.get("header_seen_at"),
-                                    float(last_after.iloc[-1]) if len(last_after) else None, t["date"].max())
+        now, as_of = current_rating(p.get("current_rating"), p.get("header_seen_at"), last_after, last_played)
         total = _num(header_total.get(pid))
         rows.append({
             "player_id": pid, "player": p.get("name") or "?", "member_no": p.get("member_no"),
@@ -1298,9 +1413,8 @@ def leaderboard(raw: pd.DataFrame, players: pd.DataFrame, c: rating.GenderC = 0.
             "history": "full" if pid in header_total else "partial",
             "coverage": min(1.0, stored_total.get(pid, 0) / total) if total else np.nan,
             "rating_now": now if now is not None else np.nan, "rating_date": as_of,
-            **player_summary(t),
         })
-    out = pd.DataFrame(rows, columns=cols)
+    out = pd.concat([pd.DataFrame(rows), numbers.reset_index(drop=True)], axis=1)[cols]
     return finish_leaderboard(out) if finish else out
 
 

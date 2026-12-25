@@ -3,8 +3,6 @@ from __future__ import annotations
 
 from nicegui import run, ui
 
-SLOW_BUILD_PLAYERS = 150    # building more players than this at once happens in a worker thread
-
 from padel import metrics
 from padel import ui as kit
 from padel.core import theme
@@ -94,13 +92,13 @@ def _leaderboard(c: kit.Ctx) -> None:
         only = (set(c.mine) if group is None else group & set(c.mine)) if mine_only else group
         # only the players that can be shown are computed (cutoff, my players, group), each once
         to_build = c.leaderboard_to_build(f["min_matches"], only)
-        if to_build > SLOW_BUILD_PLAYERS:
-            # hundreds of players take seconds: say so, build in a worker thread (the app keeps
-            # answering) and draw the table when it is there. Not awaited here: the page itself must
-            # be sent at once, also when a low minimum is remembered from last time.
+        if to_build > kit.QUICK_BUILD_PLAYERS:
+            # a whole database takes a moment (more online): say so, build in a worker thread (the app
+            # keeps answering) and draw the table when it is there. Not awaited here: the page itself
+            # must be sent at once, also when a low minimum is remembered from last time.
             with ui.row().classes("items-center gap-3"):
                 ui.spinner(size="md")
-                ui.label(f"Working out the numbers of {to_build} players. This takes a few seconds, once."
+                ui.label(f"Working out the numbers of {to_build} players. This takes a moment, once."
                          ).classes("ph-muted text-sm").mark("leaderboard-building")
 
             async def build(n: int = f["min_matches"], who: set | None = only) -> None:
@@ -221,7 +219,7 @@ def _leaderboard(c: kit.Ctx) -> None:
     with ui.row().classes("items-center gap-4 w-full").style("flex-wrap:wrap"):
         ui.number("Minimum matches", value=f["min_matches"], min=0, step=1, format="%.0f",
                   on_change=set_min_matches).props(typed).style("width:170px").tooltip(
-            "Players with fewer matches in the database are hidden. Lowering it can take a few seconds."
+            "Players with fewer matches in the database are hidden."
         ).mark("min-matches")
         with ui.row().classes("items-center gap-2 no-wrap"):
             switch = ui.switch("Rating cutoff", value=f["rating_on"], on_change=set_rating_on).tooltip(
