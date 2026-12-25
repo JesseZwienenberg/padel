@@ -673,6 +673,113 @@ def partner_strength_split(df: pd.DataFrame, edges: list[float]) -> pd.DataFrame
     return out.sort_values("partner_bin").reset_index(drop=True)
 
 
+# ------------------------------------------------------------------ events: tournaments and leagues
+
+EVENT_GAP_DAYS = 60         # longer than this between two matches of one event name: another edition of it
+EVENT_MIN_MATCHES = 3       # a "best tournament" needs this many matches
+EVENT_COLUMNS = ["key", "event", "event_type", "first", "last", "classes", "reached", "reached_rank", "titles",
+                 "matches", "wins", "losses", "win_pct", "net_gain", "avg_performance", "team_perf_rating",
+                 "rating_before", "rating_after"]
+
+
+def with_editions(t: pd.DataFrame) -> pd.DataFrame:
+    """The match table plus `edition`: the matches of one event. A tournament with the same name every year is
+    another event each time (EVENT_GAP_DAYS between two matches). The value is the id of its first match."""
+    d = t.sort_values(["event", "date", "match_no"])
+    new = (d["event"] != d["event"].shift()) | (d["date"].diff().dt.days > EVENT_GAP_DAYS)
+    first = d["match_id"].where(new).ffill().astype(int) if len(d) else d["match_id"]
+    return t.assign(edition=first)
+
+
+def walkovers_of(raw: pd.DataFrame, player_id: int) -> pd.DataFrame:
+    """The player's walkovers, which the match table leaves out: [date, event, draw, round, event_type, won]."""
+    cols = ["date", "event", "draw", "round", "event_type", "won"]
+    if raw.empty:
+        return pd.DataFrame(columns=cols)
+    w = raw[raw["walkover"].astype(bool)]
+    one = (w["t1p1_id"] == player_id) | (w["t1p2_id"] == player_id)
+    two = (w["t2p1_id"] == player_id) | (w["t2p2_id"] == player_id)
+    w = w.assign(date=pd.to_datetime(w["date"]), event=w["event_name"], won=w["winner"].eq(1).where(one, w["winner"].eq(2)))
+    return w.loc[(one | two) & w["winner"].notna(), cols].reset_index(drop=True)
+
+
+def reached(stages: list[tuple[str, bool]]) -> tuple[str, int]:
+    """How far a player got in one category of a tournament: (text, rank; higher = further) from the stage
+    and the result of each match, walkovers included. Says so when the page did not give the rounds."""
+    out = [(KNOCKOUT.index(s), won) for s, won in stages if s in KNOCKOUT]
+    if out:
+        far = max(i for i, _ in out)
+        won = any(w for i, w in out if i == far)
+        if KNOCKOUT[far] == "Final":
+            return ("Winner", 20) if won else ("Runner-up", 19)
+        if won:         # they went on, but the next match is not here
+            return f"Won the {KNOCKOUT[far].lower()}", 2 * far + 3
+        return KNOCKOUT[far], 2 * far + 2
+    known = {s for s, _ in stages}
+    if known == {STAGE_GROUP}:
+        return "Group stage", 1
+    if known == {STAGE_LEAGUE}:
+        return "League", 0
+    return STAGE_UNKNOWN, 0
+
+
+def event_parts(e: pd.DataFrame, walkovers: pd.DataFrame | None = None) -> list[dict]:
+    """The categories played within one event (a man can play HD5 and GD6 at one tournament), in the order they
+    began: [{"class", "matches": rows of `e`, "walkovers", "reached", "rank"}]."""
+    w = walkovers if walkovers is not None else pd.DataFrame(columns=["event", "draw", "round", "event_type", "date", "won"])
+    near = pd.Timedelta(days=EVENT_GAP_DAYS)
+    w = w[(w["event"] == e["event"].iloc[0]) & (pd.to_datetime(w["date"]) >= e["date"].min() - near)
+          & (pd.to_datetime(w["date"]) <= e["date"].max() + near)] if len(w) else w
+    classes, w_classes = e["draw"].map(match_class), w["draw"].map(match_class)
+    parts = []
+    for name in classes.loc[e.sort_values(["date", "match_no"]).index].unique():
+        rows, off = e[classes == name], w[w_classes == name] if len(w) else w
+        stages = [(match_stage(r.draw, r.round, r.event_type), bool(r.won))
+                  for part in (rows, off) for r in part.itertuples()]
+        text, rank = reached(stages)
+        parts.append({"class": name, "matches": rows, "walkovers": off, "reached": text, "rank": rank})
+    return parts
+
+
+def events(t: pd.DataFrame, walkovers: pd.DataFrame | None = None) -> pd.DataFrame:
+    """One row per event of a match table, newest first (EVENT_COLUMNS). `key`: the id of its first match;
+    `reached`: how far they got, per category when they played more than one; `titles`: finals won."""
+    if t.empty:
+        return pd.DataFrame(columns=EVENT_COLUMNS)
+    d = with_editions(t)
+    numbers = group_stats(d, "edition").set_index("edition")
+    out = []
+    for key, e in d.groupby("edition", sort=False):
+        parts, n = event_parts(e, walkovers), numbers.loc[key]
+        after = e["rating_after"].dropna()
+        out.append({
+            "key": int(key), "event": e["event"].iloc[0], "event_type": e["event_type"].iloc[0],
+            "first": e["date"].min(), "last": e["date"].max(), "classes": ", ".join(p["class"] for p in parts if p["class"]),
+            "reached": parts[0]["reached"] if len({p["reached"] for p in parts}) == 1 else " · ".join(
+                f"{p['class'] or '?'}: {p['reached']}" for p in parts),
+            "reached_rank": max(p["rank"] for p in parts), "titles": sum(p["reached"] == "Winner" for p in parts),
+            **{k: n[k] for k in ("matches", "wins", "losses", "win_pct", "net_gain", "avg_performance", "team_perf_rating")},
+            "rating_before": e["own_rating"].iloc[0], "rating_after": after.iloc[-1] if len(after) else np.nan})
+    return pd.DataFrame(out, columns=EVENT_COLUMNS).sort_values(["last", "key"], ascending=False).reset_index(drop=True)
+
+
+def event_story(t: pd.DataFrame, match_id: int, walkovers: pd.DataFrame | None = None) -> dict | None:
+    """The event that `match_id` belongs to, from the match table `t`: "row" (as in `events`), "matches" (oldest
+    first, with `stage`), "parts" (`event_parts`) and "best_win" (the strongest opponents beaten there, or None).
+    None when the match is not in the table."""
+    if match_id not in set(t["match_id"]):
+        return None
+    d = with_editions(t)
+    e = d[d["edition"] == d.loc[d["match_id"] == match_id, "edition"].iloc[0]].sort_values(["date", "match_no"])
+    number = e["round"].astype(str).str.extract(r"(\d+)")[0]
+    stage = [match_stage(*x) for x in zip(e["draw"], e["round"], e["event_type"])]
+    e = e.assign(stage=[f"{s}, round {n}" if s in (STAGE_GROUP, STAGE_LEAGUE) and isinstance(n, str) else s
+                        for s, n in zip(stage, number)])
+    wins = e[e["won"] & e["opp_avg"].notna()]
+    return {"row": events(e, walkovers).iloc[0], "matches": e, "parts": event_parts(e, walkovers),
+            "best_win": wins.loc[wins["opp_avg"].idxmin()] if len(wins) else None}
+
+
 # ------------------------------------------------------------------ opponents
 
 def opponent_rows(df: pd.DataFrame) -> pd.DataFrame:

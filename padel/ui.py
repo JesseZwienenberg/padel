@@ -301,6 +301,12 @@ def player_url(player_id, page: str = "/") -> str:
     return f"{page}?player={int(player_id)}"
 
 
+def event_url(match_id, player_id=None) -> str:
+    """The event a match belongs to (`pages/events.py`), from this player's side; without one: whose matches the
+    pages show."""
+    return f"/events?match={int(match_id)}" + (f"&id={int(player_id)}" if player_id is not None else "")
+
+
 def profile_url(player_id) -> str:
     """The player's own page. Every name links there: it leaves alone whose matches the other pages show."""
     return f"/player?id={int(player_id)}"
@@ -449,7 +455,11 @@ COLUMNS: dict[str, tuple[str, str | None, str | None]] = {
     "beaten_on": ("Beaten on", "date", None), "last_seen": ("Last seen", "date", None),
     "match_no": ("#", "int", None),
     "season": ("Season", None, None), "event": ("Event", None, None), "draw": ("Draw", None, None),
-    "club": ("Club", None, None),
+    "club": ("Club", None, None), "stage": ("Round", None, "Group, knock-out round or league, as far as the KNLTB page says."),
+    # one row per event (metrics.events)
+    "last": ("Date", "date", "The day of the last match there."), "classes": ("Category", None, None),
+    "reached": ("Reached", None, "How far you got. Tournaments of which the KNLTB page gives no rounds say so."),
+    "rating_before": ("Rating before", "f4", None),
     "round": ("Round", None, None), "event_type": ("Type", None, None), "location": ("Location", None, None),
     "partner": ("Partner", None, None), "opponents": ("Opponents", None, None),
     "opponent": ("Opponent", None, None), "pair": ("Opponent pair", None, None),
@@ -567,7 +577,9 @@ HIDDEN = ["match_id", "seq", "partner_id", "opp1_id", "opp2_id", "opp_id", "won"
 
 # A missing value sorts last, whichever way round. As the table's own method, because Quasar puts missing
 # values first before it asks a column's `sort`.
-_SORT_METHOD = ("(rows, col, down) => !col ? rows : [...rows].sort((x, y) => { const a = x[col], b = y[col]; "
+# A text that has an order of its own ("Semi-final" before "Winner") sorts on `_s_<col>` in the row.
+_SORT_METHOD = ("(rows, col, down) => !col ? rows : [...rows].sort((x, y) => { "
+                "const v = r => ('_s_' + col) in r ? r['_s_' + col] : r[col]; const a = v(x), b = v(y); "
                 "return (a == null) - (b == null) || ((a > b) - (a < b)) * (down ? -1 : 1); })")
 
 
@@ -848,7 +860,7 @@ def _phone_list(spec: list[dict], fmts: dict[str, str | None], n: int, item: str
 
 # the title of a list row: the first column, a link when it is a player
 _STAT_ITEM = """
-    <div class="ph-matchrow">
+    <div class="ph-matchrow%(tap)s">
       <div class="ph-matchrow-top">
         <div class="ph-stat-title">
           <a v-if="props.row['_id_' + props.cols[0].name] != null" :class="['ph-link', props.row['_who_' + props.cols[0].name]]"
@@ -866,10 +878,12 @@ _STAT_ITEM = """
 _LINE_COLS = ("matches", "wins", "losses", "win_pct")
 
 
-def stat_table(df: pd.DataFrame, columns: list[str], *, lead: str = "net_gain", height: int | None = None) -> ui.table:
+def stat_table(df: pd.DataFrame, columns: list[str], *, lead: str = "net_gain", height: int | None = None,
+               on_open: Callable[[int], None] | None = None, sort_keys: dict[str, str] | None = None) -> ui.table:
     """`table` for one row per partner, opponent, month, ...: on a phone every row is a block with the first
     column as its title, `lead` (the rating change) next to it, "12 matches · 7-5 · 58%" below that and the
-    other columns as 'label value'."""
+    other columns as 'label value'. `on_open`: called with the `key` column of a row that is tapped.
+    `sort_keys`: {column: the column of `df` to sort it on, lowest first}."""
     spec, fmts, cols = _table_spec(df, columns, None, None)
     rows = _rows(df, cols, fmts)
     if set(_LINE_COLS) <= set(df.columns):
@@ -880,10 +894,21 @@ def stat_table(df: pd.DataFrame, columns: list[str], *, lead: str = "net_gain", 
     else:
         skip = [cols[0], lead]
     links = _player_links(df, cols, rows)
-    with _phone_list(spec, fmts, len(rows), _STAT_ITEM % {"lead": lead, "skip": json.dumps(skip).replace('"', "'")},
-                     LIST_CAPS[0]) as made:
-        made["t"] = _plain_table(spec, rows, links, height)
-    return made["t"]
+    for col, by in (sort_keys or {}).items():
+        for row, value in zip(rows, df[by]):
+            row[f"_s_{col}"] = float(value) if is_set(value) else None
+    if on_open is not None:
+        for row, key in zip(rows, df["key"]):
+            row["_key"] = int(key)
+    item = _STAT_ITEM % {"lead": lead, "skip": json.dumps(skip).replace('"', "'"),
+                         "tap": """ ph-tappable" @click="$parent.$emit('open', props.row._key)""" if on_open else ""}
+    with _phone_list(spec, fmts, len(rows), item, LIST_CAPS[0]) as made:
+        t = made["t"] = _plain_table(spec, rows, links, height)
+    if on_open is not None:
+        t.classes("ph-rows-open")
+        t.on("rowClick", lambda e: on_open(int(e.args[1]["_key"])), [[], ["_key"], None])
+        t.on("open", lambda e: on_open(int(e.args)))
+    return t
 
 
 def format_value(v, fmt: str | None) -> str:
