@@ -4,9 +4,9 @@ from __future__ import annotations
 from datetime import date
 
 import pandas as pd
-from nicegui import ui
+from nicegui import run, ui
 
-from padel import db, metrics, parser
+from padel import backup, db, metrics, parser
 from padel import ui as kit
 from padel.core import theme
 
@@ -121,6 +121,11 @@ def render() -> None:
                     ui.button("Add row", icon="add", on_click=add_row).props("flat no-caps")
                     ui.button("Save boundaries", on_click=save_boundaries).props("unelevated rounded")
 
+        # ---- backup
+        theme.heading("Backup", "Everything in the app as one file: matches, ratings, groups and settings, and your notes, "
+                                "sides, stars and genders, which no import can bring back.")
+        _backup()
+
         # ---- database
         theme.heading("Database")
         url = db.database_url()
@@ -128,3 +133,39 @@ def render() -> None:
             "overflow-wrap:anywhere")
         ui.label(f"{len(c.raw)} matches · {len(c.players)} players · {len(c.annotations)} annotations. "
                  "Set the DATABASE_URL environment variable to use Postgres (Neon).").classes("ph-muted text-sm")
+
+
+def _backup() -> None:
+    @ui.refreshable
+    def last() -> None:
+        with db.session_scope() as s:
+            made = db.get_json_setting(s, "last_backup", None)
+        day = pd.to_datetime(made, errors="coerce") if isinstance(made, str) else None
+        if day is None or pd.isna(day):
+            ui.label("No backup made yet.").classes("ph-muted text-sm").mark("last-backup")
+            return
+        ago = (date.today() - day.date()).days
+        when = "today" if ago <= 0 else "yesterday" if ago == 1 else f"{ago} days ago"
+        ui.label(f"Last backup: {day:%d-%m-%Y} ({when}).").classes("ph-muted text-sm").mark("last-backup")
+
+    async def download() -> None:
+        button.props(add="loading")
+        try:
+            data, error = await run.io_bound(backup.make), None
+        except Exception as err:        # noqa: BLE001 - shown to the user; no file is better than a bad one
+            data, error = None, err
+        button.props(remove="loading")
+        if error is not None:
+            ui.notify(f"No backup made: {error}", type="negative", multi_line=True)
+            return
+        ui.download.content(data, backup.filename(), "application/vnd.sqlite3")
+        with db.session_scope() as s:
+            db.set_json_setting(s, "last_backup", date.today().isoformat())
+        last.refresh()
+
+    with ui.row().classes("items-center gap-3").style("flex-wrap:wrap"):
+        button = ui.button("Download a backup", icon="download", on_click=download).props(
+            "unelevated rounded no-caps").mark("backup")
+        last()
+    ui.label("Keep the file to yourself: it has the names and ratings of other players in it. The README says how "
+             "to put one back.").classes("ph-muted text-sm")
