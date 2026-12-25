@@ -112,9 +112,9 @@ def test_profile_id_keys_migration(url, history_page):
     Down and up again is lossless; a match stored under a name the player no longer has is left alone."""
     from sqlalchemy import select
 
-    def keys():
+    def keys():         # by column: at revision 0006 the table lacks the columns added since
         with db.session_scope(url) as s:
-            return {m.id: m.dedupe_key for m in s.execute(select(db.Match)).scalars()}
+            return {mid: key for mid, key in s.execute(select(db.Match.id, db.Match.dedupe_key))}
 
     with db.session_scope(url) as s:
         importer.import_page(s, copy.deepcopy(history_page), "olaf.html")
@@ -136,8 +136,8 @@ def test_profile_id_keys_migration(url, history_page):
         player = s.execute(select(db.Player).where(db.Player.member_no.is_(None),
                                                    db.Player.profile_id.is_not(None))).scalars().first()
         player.name, pid = "Someone Renamed", player.id
-        theirs = {m.id for m in s.execute(select(db.Match)).scalars()
-                  if pid in (m.team1_p1, m.team1_p2, m.team2_p1, m.team2_p2)}
+        theirs = {mid for mid, *ids in s.execute(select(
+            db.Match.id, db.Match.team1_p1, db.Match.team1_p2, db.Match.team2_p1, db.Match.team2_p2)) if pid in ids}
     command.upgrade(cfg, "head")
     after = keys()
     assert theirs and all(after[i] == old[i] for i in theirs)                 # left as they were

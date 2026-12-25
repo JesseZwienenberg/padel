@@ -553,16 +553,22 @@ def _fill_ratings(match: db.Match, rows: list[db.Player], m: ParsedMatch) -> Non
             setattr(match, f"{slot}_rating", on_page[getattr(match, slot)])
 
 
+RATED_LATER_DAYS = 60       # a match this recent that gets its rating change in a later import counts as news
+
+
 def import_page(session: Session, page: ParsedPage, filename: str = "", season: str | None = None,
                 owner_member_no: str | None = None, owner_name: str | None = None,
-                update_scores: bool = False) -> ImportResult:
+                update_scores: bool = False, now=None) -> ImportResult:
     """Import a parsed page. Idempotent; never touches match_annotations or manual player fields.
+
+    `now`: the moment (UTC) the new matches get as `news_at`; pages imported with one tap share it.
 
     `update_scores`: a match that looks like a stored one with a corrected score (`score_conflicts`)
     updates that stored match instead of being added next to it. Off by default: nothing stored is
     rewritten unless the user asked for it."""
     if page.errors:
         raise ValueError("; ".join(page.errors))
+    now = now or db.utcnow()
     season = season or (page.season.label if page.season else None)
     if not season:
         raise ValueError("No season: a bare match-list fragment needs the season to be given.")
@@ -613,10 +619,12 @@ def import_page(session: Session, page: ParsedPage, filename: str = "", season: 
             match = _same_match_other_date(session, m, key, used)
         if match is None and m.sets and (match := _stored_without_result(session, key, used)) is not None:
             _update_score(match, m, key, rows)      # nothing was corrected: the result simply came in
+            match.news_at = now
             n_filled += 1
         if match is None and key in corrected and corrected[key].id not in used:
             match = corrected[key]
             _update_score(match, m, key, rows)
+            match.news_at = now
             n_updated += 1
         if match is None:
             match = db.Match(
@@ -628,7 +636,7 @@ def import_page(session: Session, page: ParsedPage, filename: str = "", season: 
                 team2_p1_rating=m.team2[0].rating, team2_p2_rating=m.team2[1].rating,
                 team1_name=m.team1_name, team2_name=m.team2_name, winner=m.winner,
                 reported_change=winner_change(m), walkover=m.walkover, retired=m.retired, source_order=order,
-                date_inferred=m.date_inferred,
+                date_inferred=m.date_inferred, news_at=now,
             )
             session.add(match)
             session.flush()
@@ -637,6 +645,9 @@ def import_page(session: Session, page: ParsedPage, filename: str = "", season: 
             n_existing += 1
             if match.reported_change is None and winner_change(m) is not None:
                 match.reported_change = winner_change(m)
+                # KNLTB rated it after it was imported. (A gap filled in an old season is no news.)
+                if (now.date() - match.date).days <= RATED_LATER_DAYS:
+                    match.news_at = now
             if match.retired is None or m.retired:      # fills matches imported before it was parsed
                 match.retired = m.retired
             _fill_ratings(match, rows, m)

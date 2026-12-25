@@ -62,3 +62,4 @@ def _body(t) -> None:
     theme.heading("By event")
     ev = metrics.group_stats(t, "event").sort_values("net_gain", ascending=False)
     kit.stat_table(ev, ["event", "matches", "wins", "losses", "net_gain", "avg_performance"], height=420)
+    ui.link("How far you got, per tournament", "/events").classes("ph-link text-sm")

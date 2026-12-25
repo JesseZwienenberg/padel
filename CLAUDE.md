@@ -15,6 +15,7 @@ padel/rating.py      rating formula                      pure functions
 padel/genders.py     gender inferred from draw names     pure functions
 padel/importer.py    validate + idempotent import        uses db
 padel/db.py          SQLAlchemy models, settings, DataFrame loaders, get_engine/session_scope
+padel/backup.py      make(): every table as one SQLite file (Settings), itself a complete padel database
 padel/metrics.py     player_table() + every aggregation  pandas only
 padel/ui.py          "kit": Ctx (cached data), perspective pickers, table(), charts
 padel/core/config.py paths and env vars (PADEL_PORT, PADEL_DATA, PADEL_STORAGE_SECRET)
@@ -25,7 +26,8 @@ padel/browser/       save_history.js: the browser script (bookmark) that collect
                      on MijnKNLTB a tournament category with its players' matches;
                      receive_history.js: takes the file from the KNLTB tab on the Import / Scouting page
 padel/pages/*.py     one page each, exposing render() (scouting.py = groups), except pair_board.py and matrix.py
-                     (the 2nd and 3rd view of the Leaderboard: section(c)) and match_detail.py (a dialog: show())
+                     (the 2nd and 3rd view of the Leaderboard: section(c)), match_detail.py (a dialog: show())
+                     and news.py (What's new on the Dashboard: card(c))
 padel/migrations/    Alembic env.py + versions/
 tests/               logic tests, test_migrations.py, test_app.py (NiceGUI user fixture),
                      test_migrate_to_cloud.py, test_idle.py
@@ -143,8 +145,8 @@ through the `db_url` fixture.
 
 A whole new page: add `padel/pages/x.py` with `render()`, add it to `ROUTES` in `main.py` and to
 `theme.NAV` (a test checks the two agree), or to `DETAIL_ROUTES` when it is only reached from another page
-(`/player`) and has no place in the menu. At 1251 px the menu has about 75 px left (its icons are smaller below 1370 px):
-measure it when you add an icon, or make the page a view of an existing one. The four pages in `theme.NAV_NAMED` show their name in
+(`/player`) and has no place in the menu. At 1251 px the menu has about 38 px left, so it is full: make a new
+page a view of an existing one, or take an icon out. The four pages in `theme.NAV_NAMED` show their name in
 the navigation on a wide screen; the rest are icons. Needs a new stored field? Model → migration →
 loader in `db.py` → use it.
 
@@ -386,7 +388,20 @@ loader in `db.py` → use it.
   open matches by its probability; order = wins, then the matches between equals, a circle shares its places
   (an assumption, not KNLTB's sets-and-games rule); a finished group keeps the page's order. The made-up page for
   tests is `tests/test_draw.draw_html`.
-- **A new table** is picked up by `scripts/migrate_to_cloud.py` automatically (it copies every
+- **A new table** is picked up by `scripts/migrate_to_cloud.py` and by the backup automatically (they copy every
   model in `db.Base.metadata`, parents first); give it a primary key.
+- **Round, category, club** of a match are read from the page's texts by `metrics.match_stage`, `match_category` /
+  `match_class` and `match_club` / `club_names`; nothing is stored. A numbered round ("Ronde 2") is a group match, the
+  knock-out rounds have names. The new match history page often gives no round: that is `STAGE_UNKNOWN`, never a
+  guess. `metrics.match_minutes` drops lengths outside 15-240 minutes (clocks that were never stopped).
+- **An event** (`metrics.with_editions`) is one name with less than 60 days between two matches; its key is the id of
+  its first match, and `/events?match=<any match of it>` opens it (`&id=` for another player's side). Walkovers are not
+  in the match table but do count for how far someone got (`metrics.walkovers_of`).
+- **`matches.news_at`** (migration 0010) is when a match came in, or got its result or rating later. `import_page(now=)`
+  sets it; everything of one tap on Import shares one moment. It stays empty for matches from before that column, and
+  `metrics.latest_news` then finds nothing. What was seen is the setting `ui_news`.
+- **An older schema in a test** (after `command.downgrade`) has not got the newest columns: select the columns you
+  need, not whole models (`select(db.Match)` asks for all of them).
+- **A sort order of its own for a text column**: put the key in the row as `_s_<col>` (`kit.stat_table(sort_keys=)`).
 - **Cold starts.** Online, the first request after a quiet spell starts the app (a few seconds,
   plus Neon waking up). Import-time work in `main.py` and the page modules makes that slower.

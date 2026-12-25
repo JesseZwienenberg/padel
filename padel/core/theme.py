@@ -348,6 +348,7 @@ NAV: list[tuple[str, list[tuple[str, str, str, str]]]] = [
         ("scouting", "Scouting", "groups", "/scouting"),
         ("partners", "Partners", "handshake", "/partners"),
         ("opponents", "Opponents", "sports_kabaddi", "/opponents"),
+        ("events", "Tournaments", "military_tech", "/events"),
         ("records", "Records", "emoji_events", "/records"),
         ("stats", "Stats", "insights", "/stats"),
         ("time", "Time", "calendar_month", "/time"),

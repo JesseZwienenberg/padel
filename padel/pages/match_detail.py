@@ -26,8 +26,9 @@ def show(match_id: int, player_id: int, on_annotate: Callable[[int, dict], None]
                         "ph-display text-2xl " + ("ph-win" if d["won"] else "ph-loss"))
                     ui.label(d["sets"]).classes("ph-num text-xl")
                 minutes = f"{d['duration_min']:.0f} min" if d["duration_min"] else ""
-                ui.label(" · ".join(x for x in (f"{d['date']:%d-%m-%Y}", d["event"], d["draw"], d["round"],
-                                                d["location"], minutes) if x)).classes("ph-muted text-sm")
+                ui.link(d["event"], kit.event_url(match_id, player_id)).classes("ph-link text-sm").mark("event-link")
+                ui.label(" · ".join(x for x in (f"{d['date']:%d-%m-%Y}", d["draw"], d["round"], d["location"], minutes)
+                                    if x)).classes("ph-muted text-sm")
             ui.button(icon="close", color=None, on_click=dialog.close).props(
                 'flat round dense aria-label="Close"').mark("match-detail-close")
         _ratings(d)

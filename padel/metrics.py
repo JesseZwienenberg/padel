@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 from padel import rating
+from padel.genders import draw_category
 from padel.parser import season_start_year
 
 DEFAULT_FORMULA_FROM = "2025 - 2026"
@@ -445,6 +446,89 @@ def match_detail(raw: pd.DataFrame, match_id: int, player_id: int, c: rating.Gen
     return out
 
 
+# ------------------------------------------------------------------ where a match was: stage, category, club, length
+
+STAGE_GROUP, STAGE_LEAGUE, STAGE_UNKNOWN = "Group", "League", "Round not known"
+# The knock-out rounds, earliest first; the furthest one says how far a player got in a tournament.
+KNOCKOUT = ["Last 64", "Last 32", "Last 16", "Quarter-final", "Semi-final", "Final"]
+STAGES = [STAGE_GROUP, *KNOCKOUT, STAGE_LEAGUE, STAGE_UNKNOWN]
+_STAGE_WORDS = [(re.compile(r"kwart\s*finale|quarter", re.I), "Quarter-final"),
+                (re.compile(r"hal(?:ve|f)\s*finale|semi", re.I), "Semi-final"),
+                (re.compile(r"^\s*finale?\s*$", re.I), "Final")]
+_ROUND_OF = re.compile(r"(?:ronde van|laatste|round of|last)\s*(\d+)", re.I)
+_GROUP_ROUND = re.compile(r"^\s*(?:ronde|round)\s*\d+\s*$", re.I)
+_GROUP_DRAW = re.compile(r"\bgroep\b|\bpoule\b|\s-\s*[HDG]?D\d+\s+[A-Z]\s*$", re.I)
+
+
+def match_stage(draw: str | None, round_name: str | None, event_type: str | None) -> str:
+    """The stage of a match, one of STAGES. The knock-out rounds have names of their own ("Kwartfinale",
+    "Ronde van 16"); a numbered round ("Ronde 2") is one of a group, where everyone plays everyone. The new
+    match history page often gives no round at all: STAGE_UNKNOWN, never a guess."""
+    if event_type == "league":
+        return STAGE_LEAGUE
+    text = round_name or ""
+    for rx, stage in _STAGE_WORDS:
+        if rx.search(text):
+            return stage
+    if (m := _ROUND_OF.search(text)) is not None:
+        return {64: "Last 64", 32: "Last 32", 16: "Last 16", 8: "Quarter-final", 4: "Semi-final",
+                2: "Final"}.get(int(m.group(1)), STAGE_UNKNOWN)
+    if _GROUP_ROUND.match(text) or _GROUP_DRAW.search(draw or ""):
+        return STAGE_GROUP
+    return STAGE_UNKNOWN
+
+
+CATEGORY_NAMES = {"M": "Men's", "F": "Women's", "X": "Mixed", None: "Open or not known"}
+_CLASS = re.compile(r"(?<![A-Za-z\d])([HDG]D)\s?(\d{1,2})(?!\d)")
+
+
+def match_category(draw: str | None, event: str | None) -> str:
+    """Men's, women's or mixed, as the draw (else the event) says."""
+    return CATEGORY_NAMES[draw_category(draw, event)]
+
+
+def match_class(draw: str | None) -> str:
+    """The category of a tournament the way players say it: "HD5" for "Padel HD5 - Groep E". Else the draw
+    itself without "Padel" and the group; "" when there is none."""
+    m = _CLASS.search(draw or "")
+    if m:
+        return f"{m.group(1)}{int(m.group(2))}"
+    return re.sub(r"^\s*padel\s+|\s+-\s+groep\b.*$", "", draw or "", flags=re.I).strip()
+
+
+_COURT = re.compile(r"\s*,\s*(?:padel\s*)?(?:baan|court|veld|center|centre)\b.*$", re.I)
+_NO_CLUB = re.compile(r"^(?:padel|tennis|(?:padel\s*)?(?:baan|court|veld)\b.*)?$", re.I)
+
+
+def match_club(location: str | None) -> str | None:
+    """The club of a location: "Padelhal Zuid" for "Padelhal Zuid - Baan 1" (old page) and "Padelhal Zuid,
+    Baan 1" (match history page). None when only a court is given, or nothing."""
+    club = _COURT.sub("", (location or "").split(" - ")[0]).strip(" ,")
+    return None if _NO_CLUB.match(club) else club
+
+
+def club_names(locations: pd.Series) -> pd.Series:
+    """`match_club` of every location, with one spelling per club: tournaments write the same club with other
+    dots, commas and capitals ("A.B. van Eik", "AB van Eik"); the most used spelling wins."""
+    clubs = locations.map(match_club)
+    key = clubs.map(lambda c: re.sub(r"[\W_]+", "", c).casefold() if isinstance(c, str) else None)
+    known = clubs.notna()
+    best = clubs[known].groupby(key[known]).agg(lambda s: s.value_counts().index[0])
+    return key.map(best).where(known, None)
+
+
+LENGTH_RANGE = (15, 240)        # minutes; outside it the clock was started or stopped at a wrong moment
+LENGTH_SPLITS = [("Under an hour", 0, 60), ("60 to 90 minutes", 60, 90), ("90 minutes or more", 90, 10_000)]
+
+
+def match_minutes(raw: pd.DataFrame, df: pd.DataFrame) -> pd.Series:
+    """The length in minutes of the matches of a match table, NaN when the page gave none (league matches, and
+    everything from the new match history page) or gave a length nobody played."""
+    known = pd.to_numeric(raw.set_index("match_id")["duration_min"], errors="coerce") if len(raw) else pd.Series(dtype=float)
+    minutes = df["match_id"].map(known).astype(float)
+    return minutes.where(minutes.between(*LENGTH_RANGE))
+
+
 # ------------------------------------------------------------------ simple summaries
 
 def record(df: pd.DataFrame) -> dict:
@@ -587,6 +671,113 @@ def partner_strength_split(df: pd.DataFrame, edges: list[float]) -> pd.DataFrame
     out = group_stats(d, "partner_bin")
     out["partner_bin"] = pd.Categorical(out["partner_bin"], categories=labels, ordered=True)
     return out.sort_values("partner_bin").reset_index(drop=True)
+
+
+# ------------------------------------------------------------------ events: tournaments and leagues
+
+EVENT_GAP_DAYS = 60         # longer than this between two matches of one event name: another edition of it
+EVENT_MIN_MATCHES = 3       # a "best tournament" needs this many matches
+EVENT_COLUMNS = ["key", "event", "event_type", "first", "last", "classes", "reached", "reached_rank", "titles",
+                 "matches", "wins", "losses", "win_pct", "net_gain", "avg_performance", "team_perf_rating",
+                 "rating_before", "rating_after"]
+
+
+def with_editions(t: pd.DataFrame) -> pd.DataFrame:
+    """The match table plus `edition`: the matches of one event. A tournament with the same name every year is
+    another event each time (EVENT_GAP_DAYS between two matches). The value is the id of its first match."""
+    d = t.sort_values(["event", "date", "match_no"])
+    new = (d["event"] != d["event"].shift()) | (d["date"].diff().dt.days > EVENT_GAP_DAYS)
+    first = d["match_id"].where(new).ffill().astype(int) if len(d) else d["match_id"]
+    return t.assign(edition=first)
+
+
+def walkovers_of(raw: pd.DataFrame, player_id: int) -> pd.DataFrame:
+    """The player's walkovers, which the match table leaves out: [date, event, draw, round, event_type, won]."""
+    cols = ["date", "event", "draw", "round", "event_type", "won"]
+    if raw.empty:
+        return pd.DataFrame(columns=cols)
+    w = raw[raw["walkover"].astype(bool)]
+    one = (w["t1p1_id"] == player_id) | (w["t1p2_id"] == player_id)
+    two = (w["t2p1_id"] == player_id) | (w["t2p2_id"] == player_id)
+    w = w.assign(date=pd.to_datetime(w["date"]), event=w["event_name"], won=w["winner"].eq(1).where(one, w["winner"].eq(2)))
+    return w.loc[(one | two) & w["winner"].notna(), cols].reset_index(drop=True)
+
+
+def reached(stages: list[tuple[str, bool]]) -> tuple[str, int]:
+    """How far a player got in one category of a tournament: (text, rank; higher = further) from the stage
+    and the result of each match, walkovers included. Says so when the page did not give the rounds."""
+    out = [(KNOCKOUT.index(s), won) for s, won in stages if s in KNOCKOUT]
+    if out:
+        far = max(i for i, _ in out)
+        won = any(w for i, w in out if i == far)
+        if KNOCKOUT[far] == "Final":
+            return ("Winner", 20) if won else ("Runner-up", 19)
+        if won:         # they went on, but the next match is not here
+            return f"Won the {KNOCKOUT[far].lower()}", 2 * far + 3
+        return KNOCKOUT[far], 2 * far + 2
+    known = {s for s, _ in stages}
+    if known == {STAGE_GROUP}:
+        return "Group stage", 1
+    if known == {STAGE_LEAGUE}:
+        return "League", 0
+    return STAGE_UNKNOWN, 0
+
+
+def event_parts(e: pd.DataFrame, walkovers: pd.DataFrame | None = None) -> list[dict]:
+    """The categories played within one event (a man can play HD5 and GD6 at one tournament), in the order they
+    began: [{"class", "matches": rows of `e`, "walkovers", "reached", "rank"}]."""
+    w = walkovers if walkovers is not None else pd.DataFrame(columns=["event", "draw", "round", "event_type", "date", "won"])
+    near = pd.Timedelta(days=EVENT_GAP_DAYS)
+    w = w[(w["event"] == e["event"].iloc[0]) & (pd.to_datetime(w["date"]) >= e["date"].min() - near)
+          & (pd.to_datetime(w["date"]) <= e["date"].max() + near)] if len(w) else w
+    classes, w_classes = e["draw"].map(match_class), w["draw"].map(match_class)
+    parts = []
+    for name in classes.loc[e.sort_values(["date", "match_no"]).index].unique():
+        rows, off = e[classes == name], w[w_classes == name] if len(w) else w
+        stages = [(match_stage(r.draw, r.round, r.event_type), bool(r.won))
+                  for part in (rows, off) for r in part.itertuples()]
+        text, rank = reached(stages)
+        parts.append({"class": name, "matches": rows, "walkovers": off, "reached": text, "rank": rank})
+    return parts
+
+
+def events(t: pd.DataFrame, walkovers: pd.DataFrame | None = None) -> pd.DataFrame:
+    """One row per event of a match table, newest first (EVENT_COLUMNS). `key`: the id of its first match;
+    `reached`: how far they got, per category when they played more than one; `titles`: finals won."""
+    if t.empty:
+        return pd.DataFrame(columns=EVENT_COLUMNS)
+    d = with_editions(t)
+    numbers = group_stats(d, "edition").set_index("edition")
+    out = []
+    for key, e in d.groupby("edition", sort=False):
+        parts, n = event_parts(e, walkovers), numbers.loc[key]
+        after = e["rating_after"].dropna()
+        out.append({
+            "key": int(key), "event": e["event"].iloc[0], "event_type": e["event_type"].iloc[0],
+            "first": e["date"].min(), "last": e["date"].max(), "classes": ", ".join(p["class"] for p in parts if p["class"]),
+            "reached": parts[0]["reached"] if len({p["reached"] for p in parts}) == 1 else " · ".join(
+                f"{p['class'] or '?'}: {p['reached']}" for p in parts),
+            "reached_rank": max(p["rank"] for p in parts), "titles": sum(p["reached"] == "Winner" for p in parts),
+            **{k: n[k] for k in ("matches", "wins", "losses", "win_pct", "net_gain", "avg_performance", "team_perf_rating")},
+            "rating_before": e["own_rating"].iloc[0], "rating_after": after.iloc[-1] if len(after) else np.nan})
+    return pd.DataFrame(out, columns=EVENT_COLUMNS).sort_values(["last", "key"], ascending=False).reset_index(drop=True)
+
+
+def event_story(t: pd.DataFrame, match_id: int, walkovers: pd.DataFrame | None = None) -> dict | None:
+    """The event that `match_id` belongs to, from the match table `t`: "row" (as in `events`), "matches" (oldest
+    first, with `stage`), "parts" (`event_parts`) and "best_win" (the strongest opponents beaten there, or None).
+    None when the match is not in the table."""
+    if match_id not in set(t["match_id"]):
+        return None
+    d = with_editions(t)
+    e = d[d["edition"] == d.loc[d["match_id"] == match_id, "edition"].iloc[0]].sort_values(["date", "match_no"])
+    number = e["round"].astype(str).str.extract(r"(\d+)")[0]
+    stage = [match_stage(*x) for x in zip(e["draw"], e["round"], e["event_type"])]
+    e = e.assign(stage=[f"{s}, round {n}" if s in (STAGE_GROUP, STAGE_LEAGUE) and isinstance(n, str) else s
+                        for s, n in zip(stage, number)])
+    wins = e[e["won"] & e["opp_avg"].notna()]
+    return {"row": events(e, walkovers).iloc[0], "matches": e, "parts": event_parts(e, walkovers),
+            "best_win": wins.loc[wins["opp_avg"].idxmin()] if len(wins) else None}
 
 
 # ------------------------------------------------------------------ opponents
@@ -910,11 +1101,18 @@ def consistency(df: pd.DataFrame) -> float | None:
     return float((x - x.median()).abs().median()) if len(x) >= CONSISTENCY_MIN_MATCHES else None
 
 
-def stats(df: pd.DataFrame, history: pd.DataFrame | None = None) -> list[dict]:
+def club_stats(df: pd.DataFrame) -> pd.DataFrame:
+    """`group_stats` per club, most matches first, without the matches whose club is not known."""
+    d = df.assign(club=club_names(df["location"]))
+    return group_stats(d[d["club"].notna()], "club").sort_values(
+        ["matches", "net_gain"], ascending=[False, False]).reset_index(drop=True)
+
+
+def stats(df: pd.DataFrame, history: pd.DataFrame | None = None, minutes: pd.Series | None = None) -> list[dict]:
     """The Stats page as [{section, stat, value, detail, help, tone, detail_tone}] from one player's
     table (any seasons). Ratings are at the start of each match and team averages are without the
     gender bonus; tone / detail_tone is 'win' / 'loss' to colour the value / the detail. `history`: the
-    same player's table over all seasons, for "faced before"."""
+    same player's table over all seasons, for "faced before". `minutes`: `match_minutes` of `df`."""
     out: list[dict] = []
     if df.empty:
         return out
@@ -1056,6 +1254,34 @@ def stats(df: pd.DataFrame, history: pd.DataFrame | None = None) -> list[dict]:
     add_split("Uneven pairs", apart >= UNEVEN_PAIR_GAP - 1e-9,
               help=f"One strong and one weaker opponent: rated {UNEVEN_PAIR_GAP:g} or more apart. The rating "
                    "formula only looks at their average.")
+
+    section = "By round"
+    stage = pd.Series([match_stage(*x) for x in zip(df["draw"], df["round"], df["event_type"])], index=df.index)
+    add_split("Group matches", stage == STAGE_GROUP, help="'Ronde 1, 2, …' on the KNLTB page: everyone plays everyone.")
+    add_split("Knock-out matches", stage.isin(KNOCKOUT), help="From the last 64 to the final.")
+    add_split("Semi-finals and finals", stage.isin(["Semi-final", "Final"]))
+    finals = df[stage == "Final"]
+    add("Finals", wl(finals) if len(finals) else "–", "won - lost" if len(finals) else "none played yet")
+    add_split("League matches", stage == STAGE_LEAGUE)
+    if (stage == STAGE_UNKNOWN).any():
+        add_split("Round not known", stage == STAGE_UNKNOWN,
+                  help="Tournament matches of which the KNLTB page gave no round, so they are in none of the others.")
+
+    section = "By category"
+    category = pd.Series([match_category(*x) for x in zip(df["draw"], df["event"])], index=df.index)
+    for name in CATEGORY_NAMES.values():
+        if (category == name).any():
+            add_split(name, category == name, help="Open categories, and leagues whose page names no category."
+                      if name == CATEGORY_NAMES[None] else None)
+
+    if minutes is not None and minutes.notna().any():
+        section = "By match length"
+        known = minutes.dropna()
+        for label, low, high in LENGTH_SPLITS:
+            add_split(label, (minutes >= low) & (minutes < high))
+        add("Typical match", f"{known.median():.0f} min", f"half of {len(known)} matches took longer")
+        longest = df.loc[known.idxmax()]
+        add("Longest match", f"{known.max():.0f} min", match_line(longest))
 
     section = "Rating changes"
     g = df["gain"].dropna()
@@ -1760,6 +1986,90 @@ def everyones_records(t: pd.DataFrame, names: dict[int, str], top: int = RECORDS
     add("Activity", "Biggest rivals", "matches against each other", [
         row([x, y], str(n), f"{names.get(x, '?')} won {int(w)}, {names.get(y, '?')} won {int(n - w)}")
         for x, y, n, w in rivals[["_x", "_y", "n", "w"]].itertuples(index=False, name=None)])
+    return out
+
+
+# ------------------------------------------------------------------ what's new: what the last import brought
+
+NEWS_SESSION_HOURS = 6          # imports closer together than this are one ("my page, then the others")
+NEWS_RECORD_MATCHES = 10        # a record is only news on top of at least this many matches
+NEWS_MOVERS = 8
+
+
+def latest_news(raw: pd.DataFrame, after=None) -> dict | None:
+    """The matches of the last import that brought any: {"first", "last" (its moments, UTC), "ids"}. None as
+    long as nothing was imported since the app writes this down (`matches.news_at`), or nothing after the
+    moment `after` (what was seen before)."""
+    if raw.empty or "news_at" not in raw:
+        return None
+    at = pd.to_datetime(raw["news_at"])
+    if after is not None:
+        at = at.where(at > pd.Timestamp(after))
+    moments = sorted(at.dropna().unique(), reverse=True)
+    if not moments:
+        return None
+    first = last = pd.Timestamp(moments[0])
+    for m in moments[1:]:
+        if first - pd.Timestamp(m) > pd.Timedelta(hours=NEWS_SESSION_HOURS):
+            break
+        first = pd.Timestamp(m)
+    return {"first": first, "last": last, "ids": set(raw.loc[at >= first, "match_id"].astype(int))}
+
+
+def _last_rating(t: pd.DataFrame) -> float | None:
+    after = t["rating_after"].dropna()
+    return float(after.iloc[-1]) if len(after) else None
+
+
+def my_news(t: pd.DataFrame, ids: set[int]) -> dict:
+    """What the matches `ids` did to the player of the match table `t`: "matches" (theirs among them),
+    "before" / "after" (the rating after the last match without and with them) and "records" (`records`
+    set or beaten in them, each with "was", the old value)."""
+    new = t["match_id"].isin(ids)
+    old = t[~new]
+    out = {"matches": t[new], "before": _last_rating(old), "after": _last_rating(t), "records": []}
+    if len(old) >= NEWS_RECORD_MATCHES and new.any():
+        # without the new matches; the order of the others stays what it is
+        was = {r["record"]: r for r in records(old)}
+        for r in records(t):
+            if r["good"] is not True:
+                continue
+            before = was.get(r["record"])
+            beaten = r["match_id"] in ids if r["match_id"] is not None else before is None or before["value"] != r["value"]
+            if beaten:
+                out["records"].append({**r, "was": before["value"] if before else None})
+    return out
+
+
+def players_news(t: pd.DataFrame, ids: set[int], mine: set[int], me: int | None,
+                 min_matches: int = LEADERBOARD_MIN_MATCHES) -> dict:
+    """What the matches `ids` did to my players (`mine`), from everybody's long table `t` (`match_tables`), by the
+    rating after each one's last match without and with them:
+    movers: [player_id, before, after, change (of the rating number: negative = better), matches (new)], the
+    biggest change first; place / place_before / n: my place among my players with at least `min_matches`
+    matches; passed / passed_by: the ids of those I passed and who passed me."""
+    d = t[t["player_id"].isin(set(mine) | ({me} if me is not None else set()))].dropna(subset=["rating_after"])
+    new = d["match_id"].isin(ids)
+    last = pd.DataFrame({"before": d[~new].groupby("player_id")["rating_after"].last(),
+                         "after": d.groupby("player_id")["rating_after"].last(),
+                         "matches": new.groupby(d["player_id"]).sum()}).dropna(subset=["before", "after"])
+    last["change"] = last["after"] - last["before"]
+    moved = last[(last["matches"] > 0) & (last["change"].abs() >= 0.00005) & (last.index != me)]
+    movers = moved.reindex(moved["change"].abs().sort_values(ascending=False).index)
+    out = {"movers": movers.reset_index()[["player_id", "before", "after", "change", "matches"]].astype(
+        {"matches": int}), "place": None, "place_before": None, "n": 0, "passed": [], "passed_by": []}
+    counts = t[t["player_id"].isin(last.index)].groupby("player_id").size()
+    board = last[last.index.map(counts) >= min_matches]
+    if me is None or me not in last.index or me not in board.index:
+        return out
+    mine_before, mine_after = board.at[me, "before"], board.at[me, "after"]
+    others = board.drop(index=me)
+    out["n"] = len(board)
+    out["place_before"] = 1 + int((others["before"] < mine_before).sum())
+    out["place"] = 1 + int((others["after"] < mine_after).sum())
+    near = others.reindex((others["after"] - mine_after).abs().sort_values(kind="mergesort").index)
+    out["passed"] = [int(p) for p in near.index[(near["before"] < mine_before) & (near["after"] > mine_after)]]
+    out["passed_by"] = [int(p) for p in near.index[(near["before"] > mine_before) & (near["after"] < mine_after)]]
     return out
 
 

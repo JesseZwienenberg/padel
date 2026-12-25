@@ -83,6 +83,8 @@ class Match(Base):
     source_order: Mapped[int | None] = mapped_column(Integer)     # order on the first page it came from
     # the page showed no date for this match; `date` is that of another match of the same event
     date_inferred: Mapped[bool | None] = mapped_column(Boolean)
+    # when the match came in, or got its result or rating later (UTC); empty for matches from before 25-12-2026
+    news_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class PlayerMatchOrder(Base):
@@ -379,7 +381,7 @@ def load_matches_df(session: Session) -> pd.DataFrame:
             "event_type": m.event_type, "location": m.location or "", "duration_min": m.duration_min,
             "sets": [tuple(s) for s in (m.sets or [])], "winner": m.winner,
             "reported_change": m.reported_change, "walkover": bool(m.walkover), "retired": m.retired,
-            "source_order": m.source_order, "date_inferred": bool(m.date_inferred),
+            "source_order": m.source_order, "date_inferred": bool(m.date_inferred), "news_at": m.news_at,
         }
         for slot, col in _SLOT_COLS.items():
             pid = getattr(m, col)
