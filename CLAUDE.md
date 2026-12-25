@@ -24,7 +24,8 @@ padel/core/idle.py   online only (IDLE_MINUTES): idle tab -> /paused; lost conne
 padel/browser/       save_history.js: the browser script (bookmark) that collects a whole match history, or
                      on MijnKNLTB a tournament category with its players' matches;
                      receive_history.js: takes the file from the KNLTB tab on the Import / Scouting page
-padel/pages/*.py     one page each, exposing render() (15 pages; scouting.py = groups)
+padel/pages/*.py     one page each, exposing render() (scouting.py = groups), except pair_board.py and matrix.py
+                     (the 2nd and 3rd view of the Leaderboard: section(c)) and match_detail.py (a dialog: show())
 padel/migrations/    Alembic env.py + versions/
 tests/               logic tests, test_migrations.py, test_app.py (NiceGUI user fixture),
                      test_migrate_to_cloud.py, test_idle.py
@@ -74,8 +75,18 @@ through the `db_url` fixture.
 - **Player links.** A name column becomes a link to that player when the frame given to `kit.table`
   also has the id column (`kit.PLAYER_LINKS`: partner → partner_id, opponent → opp_id, opp1 / opp2,
   player → player_id, and "opponents" with opp1 / opp2). So keep the id columns in frames you pass on.
-  `/?player=<id>` sets the perspective on any page (`kit.apply_query`); `kit.query` / `kit.query_ids`
-  read other URL parameters (`/compare?with=`, `/whatif?a=&b=`, `/leaderboard?sort=`).
+  The link is the player's profile (`kit.profile_url`, `/player?id=`), which leaves the perspective alone.
+  `/?player=<id>` sets the perspective on any page (`kit.player_url`, `kit.apply_query`); `kit.query` /
+  `kit.query_ids` read other URL parameters (`/compare?with=`, `/whatif?a=&b=`, `/leaderboard?sort=&view=`,
+  `/records?view=`, `/season?season=`).
+- **Lists on a phone.** `kit.match_table` (matches) and `kit.stat_table` (a row per partner, opponent, month, ...)
+  are one Quasar table that switches to its `grid` mode below `PHONE_PX`: the `item` slot draws a block per
+  row, a "Sort by" picker replaces the header and a long list starts short (`ph-cap-…`). Prefer them to
+  `kit.table` for anything with more columns than fit on a phone. What a block shows and is not a column goes
+  in the row dict (`_m`, `_line`). Controls that take much room go in `with kit.phone_filters(...)`.
+- **A tap on a match opens its detail** (`pages/match_detail.show(match_id, player_id)`): `kit.match_table` does
+  this by itself, for the player its rows are about (`metrics.match_owner`). A link inside a row needs
+  `@click.stop`. Its side and note go through `kit.set_annotation`, which keeps the cached data like a star does.
 - **Remembered page state** goes through `kit.load_prefs(name, defaults)` / `kit.save_prefs(name, values)`
   (settings rows `ui_<name>`), not `app.storage.user`: online that storage is lost at every restart.
   `save_prefs` does not call `kit.refresh()`. Values of another type than the default are dropped on
@@ -131,7 +142,9 @@ through the `db_url` fixture.
    `await user.should_see("By type")` if the section matters.
 
 A whole new page: add `padel/pages/x.py` with `render()`, add it to `ROUTES` in `main.py` and to
-`theme.NAV` (a test checks the two agree). The four pages in `theme.NAV_NAMED` show their name in
+`theme.NAV` (a test checks the two agree), or to `DETAIL_ROUTES` when it is only reached from another page
+(`/player`) and has no place in the menu. At 1251 px the menu has about 75 px left (its icons are smaller below 1370 px):
+measure it when you add an icon, or make the page a view of an existing one. The four pages in `theme.NAV_NAMED` show their name in
 the navigation on a wide screen; the rest are icons. Needs a new stored field? Model → migration →
 loader in `db.py` → use it.
 
@@ -141,14 +154,14 @@ loader in `db.py` → use it.
   read raw values from `props.row.<col>` (a link would otherwise point to "–").
 - **The magnifying glass** in the top bar (`theme.search_button`) calls `theme.player_search`, which
   `padel.ui` sets to `open_player_search` (theme cannot import the kit: the kit imports theme). It picks
-  from `Ctx.player_labels()` and opens `player_url(id)`, the dashboard. On a phone Quasar shows the
+  from `Ctx.player_labels()` and opens `profile_url(id)`, the player's profile. On a phone Quasar shows the
   select's options in its own full-width view; in browser tests pick them by `role=option`.
 - **Pages saved as one file** (`.mht` / `.mhtml`, a phone browser's "save page") are a MIME archive:
   `parser._text` takes the first HTML part out (as is, quoted-printable or base64), and every parse
   function reads through it. Both upload fields accept `kit.SAVED_PAGES`; Quasar's uploader drops any
   other file without a word, so they call `kit.upload_refused` (`on_rejected`) to say so.
 - **My players** (`Ctx.mine`, `metrics.my_players`): everyone in a played match with me, me, and the players
-  added with the star on their Dashboard (`db.get_added_players` / `set_player_added`, a settings row;
+  added with the star on their profile or Dashboard (`db.get_added_players` / `set_player_added`, a settings row;
   `merge_players` moves an added copy to the kept player). Nothing is stored for the rest: it is worked out
   on load. Outside it a name is grey: `kit.who(pid)` gives the class (`ph-other` in the theme), and every
   place that draws a player's name passes it (`_player_links` / the ranked table add `_who_<col>` / `_who`
@@ -171,12 +184,20 @@ loader in `db.py` → use it.
   form ratings filled in; someone without one counts with their rating, and it is None when neither opponent has one.
 - **Table rows are copied when the table is made.** Anything a cell slot needs (`_id_<col>`, `_note`)
   must be in the row dicts before `ui.table(...)` is called; adding it afterwards silently does nothing.
+- **Missing values sort last** through the table's own `:sort-method` (`kit._SORT_METHOD`): Quasar puts them first
+  before it asks a column's `sort`, so a `:sort` on a column cannot do it.
+- **Everybody at once is one long table** (`metrics.match_tables`, kept as `Ctx.tables()`): one row per match and
+  player, the same rows as `player_table` (both use `_team_side` / `_player_row`), each player's matches together
+  and in order. `metrics.summaries(t, by)` gives the leaderboard numbers per player or per pair in one go;
+  `test_leaderboard.py` checks that it equals `group_stats`, `streaks`, `performance_offsets` and `consistency`,
+  so a change in one of those needs the same change there. A new view over all players starts from
+  `kit.with_tables(c, draw)`, never from a loop over `player_table` (that took 14 s).
 - **Leaderboard rows are kept per player** (`Ctx.leaderboard(min_matches, only)`, `_leaderboards`): a row
   depends on that player alone, so only the players that can be shown (cutoff, my players, group) are
   computed, each once, until `refresh()`. Parts are put together with `metrics.finish_leaderboard`
   (namesakes, order); `metrics.leaderboard(..., finish=False)` gives a part.
 - **Never do slow work while a page is being built.** NiceGUI gives up on a page that is not sent
-  within 3 seconds. Slow work (the leaderboard of hundreds of players) shows a note, starts from a
+  within 3 seconds. Slow work (more than `kit.QUICK_BUILD_PLAYERS` / `QUICK_BUILD_MATCHES`) shows a note, starts from a
   `ui.timer(0.05, build, once=True)` that awaits `run.io_bound(...)`, and refreshes when done. (A page's
   `render()` may be async and `main.py` awaits it, but only await quick things there.)
 - **The Import button** runs the import (and the reload of the cached data) through `run.io_bound`:
