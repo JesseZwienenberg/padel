@@ -1763,6 +1763,77 @@ def everyones_records(t: pd.DataFrame, names: dict[int, str], top: int = RECORDS
     return out
 
 
+# ------------------------------------------------------------------ season review
+
+SEASON_HIGHLIGHTS = ("Best win (strongest opponents beaten)", "Biggest upset", "Biggest single improvement",
+                     "Longest win streak", "Peak rating")
+SEASON_PARTNER_MATCHES = 3      # a "best partner" of a season needs this many matches together
+
+
+def review_seasons(t: pd.DataFrame) -> tuple[list[str], str]:
+    """(the seasons of a match table, newest first; the one to open with): the newest season, or the one
+    before while the newest has fewer than DASHBOARD_MIN_SEASON_MATCHES matches."""
+    seasons = sorted(t["season"].unique(), key=lambda s: season_start_year(s) or 0, reverse=True)
+    enough = [s for s in seasons if int((t["season"] == s).sum()) >= DASHBOARD_MIN_SEASON_MATCHES]
+    return seasons, (enough or seasons)[0]
+
+
+def season_review(t: pd.DataFrame, season: str) -> dict:
+    """One season of a player's match table `t` (all seasons), next to the one they played before it:
+    matches / before (the two parts of `t`; `before` None without an earlier season) and `before_season`,
+    rating_from / rating_to, tiles ([{"label", "value", "sub", "tone"}], the sub line with the earlier
+    season's value), highlights (rows of `records`), best_partner / most_with / nemesis / favourite /
+    most_faced (rows of `partner_stats` / `opponent_stats`, None when nobody qualifies)."""
+    year = season_start_year(season) or 0
+    now = t[t["season"] == season]
+    earlier = [s for s in t["season"].unique() if (season_start_year(s) or 0) < year]
+    before_season = max(earlier, key=lambda s: season_start_year(s) or 0) if earlier else None
+    before = t[t["season"] == before_season] if before_season else None
+    own, after = now["own_rating"].dropna(), now["rating_after"].dropna()
+    start, end = (float(own.iloc[0]) if len(own) else None), (float(after.iloc[-1]) if len(after) else None)
+
+    def pct(d):
+        return f"{100 * d['won'].mean():.0f}%"
+
+    def tile(label, value, of_before=None, sub=None, tone=None):
+        was = f"season before: {of_before(before)}" if before is not None and of_before is not None else None
+        return {"label": label, "value": value, "sub": " · ".join(x for x in (sub, was) if x) or None, "tone": tone}
+
+    net = float(now["gain"].sum())
+    tiles = [
+        tile("Record", wl(now), lambda d: f"{wl(d)} ({pct(d)})", f"{pct(now)} won"),
+        tile("Rating", "–" if start is None or end is None else f"{start:.2f} → {end:.2f}", None,
+             f"{change_text(net)} from the matches", change_tone(net)),      # (it can also move between matches)
+        tile("Best rating", f"{after.min():.4f}" if len(after) else "–",
+             lambda d: f"{d['rating_after'].min():.4f}" if d["rating_after"].notna().any() else "–",
+             f"after {now.loc[after.idxmin(), 'date']:%d-%m-%Y}" if len(after) else None),
+        tile("Performance rating", perf_text(period_performance(now)), lambda d: perf_text(period_performance(d)))]
+    above = wins_above_expected(now)
+    if pd.notna(above):
+        tiles.append(tile("Wins above expected", f"{above:+.1f}",
+                          lambda d: "–" if pd.isna(wins_above_expected(d)) else f"{wins_above_expected(d):+.1f}"))
+    tiles += [
+        tile("Upsets", str(int(now["upset"].sum())), lambda d: str(int(d["upset"].sum())),
+             f"and {int(now['bad_loss'].sum())} losses as the favourite"),
+        tile("Days played", str(now["date"].dt.normalize().nunique()),
+             lambda d: str(d["date"].dt.normalize().nunique()), f"{now['event'].nunique()} events"),
+        tile("Different partners", str(now["partner_id"].nunique()), lambda d: str(d["partner_id"].nunique()),
+             f"{pd.concat([now['opp1_id'], now['opp2_id']]).nunique()} different opponents")]
+
+    recs = {r["record"]: r for r in records(now)}
+    partners, opponents = partner_stats(now), opponent_stats(now)
+    good = partners[(partners["matches"] >= SEASON_PARTNER_MATCHES) & (partners["avg_performance"] > 0)]
+    nemesis, favourite = nemesis_and_favourite(opponents)
+    return {
+        "season": season, "before_season": before_season, "matches": now, "before": before,
+        "rating_from": start, "rating_to": end, "tiles": tiles,
+        "highlights": [recs[k] for k in SEASON_HIGHLIGHTS if k in recs],
+        "most_with": partners.iloc[0] if len(partners) else None,
+        "best_partner": good.sort_values("avg_performance", ascending=False).iloc[0] if len(good) else None,
+        "nemesis": nemesis, "favourite": favourite,
+        "most_faced": opponents.iloc[0] if len(opponents) and opponents["matches"].iloc[0] > 1 else None}
+
+
 # ------------------------------------------------------------------ groups and scouting
 
 def match_names(text: str, labels: dict[int, str]) -> tuple[list[int], list[str]]:

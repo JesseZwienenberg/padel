@@ -1,5 +1,5 @@
-"""The views over all players: the pair leaderboard (N5), the head-to-head matrix (N4) and the records of
-everybody (A7)."""
+"""The views over all players: the pair leaderboard (N5), the head-to-head matrix (N4), the records of everybody
+(A7), and the season review (N6)."""
 import copy
 
 import pandas as pd
@@ -115,6 +115,29 @@ def test_everyones_records(table):
     assert len(only["Biggest upsets"]["rows"]) == 2
 
 
+def test_season_review_next_to_the_season_before(page, db_url):
+    with db.session_scope(db_url) as s:
+        res = importer.import_page(s, copy.deepcopy(page), "daan.html")
+        r, orders = db.load_matches_df(s), db.load_orders(s)
+    t = metrics.player_table(r, res.owner_player_id, orders=orders[res.owner_player_id])
+    assert metrics.review_seasons(t) == (["2025 - 2026"], "2025 - 2026")
+    one = metrics.season_review(t, "2025 - 2026")
+    assert one["before"] is None and one["tiles"][0]["value"] == "34-24"
+    assert not any("season before" in (x["sub"] or "") for x in one["tiles"])
+    assert one["rating_from"] == 6.3 and one["rating_to"] == pytest.approx(t["rating_after"].dropna().iloc[-1])
+    assert [h["record"] for h in one["highlights"]] == list(metrics.SEASON_HIGHLIGHTS)
+    assert one["most_with"]["matches"] == t.groupby("partner_id").size().max()
+    assert one["best_partner"]["matches"] >= metrics.SEASON_PARTNER_MATCHES and one["best_partner"]["avg_performance"] > 0
+
+    # the last three matches as a new season: too few to open with, and the old one becomes "before"
+    two = t.assign(season=["2025 - 2026"] * (len(t) - 3) + ["2026 - 2027"] * 3)
+    assert metrics.review_seasons(two) == (["2026 - 2027", "2025 - 2026"], "2025 - 2026")
+    new = metrics.season_review(two, "2026 - 2027")
+    assert new["before_season"] == "2025 - 2026" and len(new["matches"]) == 3 and len(new["before"]) == len(t) - 3
+    assert f"season before: {metrics.wl(new['before'])}" in new["tiles"][0]["sub"]
+    assert new["best_partner"] is None or new["best_partner"]["matches"] == 3
+
+
 # ------------------------------------------------------------------ the pages
 
 @pytest.fixture()
@@ -194,3 +217,15 @@ async def test_views_wait_for_a_big_database(two_pages, user: User, monkeypatch)
     kit.refresh()
     await user.open("/leaderboard?view=pairs")
     await user.should_see(marker="pairs-summary", retries=100)
+
+
+async def test_season_review_page(two_pages, user: User):
+    await user.open("/season")
+    await user.should_see("Rating over the season")
+    await user.should_see("Highlights")
+    await user.should_see("Most played with")
+    if user.find(marker="review-season").elements:
+        c = kit.ctx()
+        oldest = metrics.review_seasons(c.table(c.me_id))[0][-1]
+        _set(user, "review-season", oldest)
+        await user.should_not_see("Next to the season before")

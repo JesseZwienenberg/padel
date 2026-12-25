@@ -219,6 +219,14 @@ a.ph-link:hover {{ color:{ACCENT}; border-bottom-color:{ACCENT}; }}
 .ph-other, a.ph-link.ph-other {{ color:{MUTED}; border-bottom-color:transparent; }}
 a.ph-link.ph-other:hover {{ color:{ACCENT}; border-bottom-color:{ACCENT}; }}
 
+/* a small laptop: the menu a little tighter, so the names stay next to their icons */
+.ph-navpill .q-btn__content {{ flex-wrap:nowrap; }}
+@media (max-width: 1370px) {{
+  .ph-nav-wide .ph-navdot {{ width:36px; height:36px; min-width:36px; min-height:36px; }}
+  .ph-navpill {{ height:36px; padding:0 10px 0 7px; font-size:13px; }}
+  .ph-navpill .q-icon {{ font-size:18px; margin-right:5px; }}
+  .ph-nav-sep {{ margin:0 2px; }}
+}}
 @media (max-width: 1250px) {{
   .ph-nav-wide {{ display:none; }} .ph-nav-narrow {{ display:flex; }}
 }}
@@ -233,6 +241,8 @@ a.ph-link.ph-other:hover {{ color:{ACCENT}; border-bottom-color:{ACCENT}; }}
   .ph-table td {{ max-width:150px; padding:6px 8px; }} .ph-table th {{ padding:6px 8px; }}
   .ph-table td:first-child {{ max-width:130px; }}
   .ph-wide-only {{ display:none; }} .ph-phone-only {{ display:block; }}
+  .ph-compare td, .ph-compare th {{ padding-left:5px; padding-right:5px; }}
+  .ph-compare td {{ font-size:12px; }} .ph-compare td:first-child {{ font-size:13px; }}
   .ph-margins td, .ph-margins td:first-child {{ font-size:12px; }} .ph-margins td, .ph-margins th {{ padding:6px 3px; }}
   .ph-dialog {{ padding:16px 16px 20px; }}
   .ph-filters {{ display:none; }} .ph-filters.ph-open {{ display:flex; }}
@@ -341,6 +351,7 @@ NAV: list[tuple[str, list[tuple[str, str, str, str]]]] = [
         ("records", "Records", "emoji_events", "/records"),
         ("stats", "Stats", "insights", "/stats"),
         ("time", "Time", "calendar_month", "/time"),
+        ("season", "Season review", "auto_stories", "/season"),
     ]),
     ("Tools", [
         ("whatif", "What-if calculator", "calculate", "/whatif"),

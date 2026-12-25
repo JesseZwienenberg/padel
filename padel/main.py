@@ -12,12 +12,13 @@ from padel import db
 from padel import ui as kit
 from padel.core import asyncio_quiet, config, theme
 from padel.pages import (annotations, compare, dashboard, data_checks, import_data, leaderboard,
-                         matches, opponents, partners, player, records, scouting, settings, stats, time_stats, whatif)
+                         matches, opponents, partners, player, records, scouting, season, settings, stats,
+                         time_stats, whatif)
 
 # URL -> page module. Keep in step with theme.NAV.
 ROUTES = {
     "/": dashboard, "/matches": matches, "/leaderboard": leaderboard, "/partners": partners,
-    "/opponents": opponents, "/records": records, "/stats": stats, "/time": time_stats,
+    "/opponents": opponents, "/records": records, "/stats": stats, "/time": time_stats, "/season": season,
     "/compare": compare, "/scouting": scouting, "/whatif": whatif,
     "/annotations": annotations, "/import": import_data, "/checks": data_checks,
     "/settings": settings,
