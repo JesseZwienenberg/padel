@@ -246,6 +246,13 @@ The round icons at the top right (a menu button on a phone) lead to:
   levels: exact for a boundary entered in Settings, otherwise an estimate), the record of the season
   (or of the last 12 months while the new season has fewer than five matches), the last 10, the rating
   chart and the latest matches.
+- **What's new**, on top of your Dashboard after an import that brought matches: your new matches and what they did
+  to your rating, records you set, your place among your players, who you passed and who passed you, and which of
+  your players moved most. Imports within six hours count as one. "Got it" puts it away until the next import; it
+  only knows imports made since this was added.
+- **Tournaments**: every tournament and league you played, side by side: how far you got, your record and the rating
+  change. Tap one for its story: rating before and after, best win, time on court, and the matches in order, per
+  category when you played two. Tournaments of which KNLTB's page gives no rounds say "Round not known".
 - **Scouting**: groups of players. The quickest way to make one is from a tournament: on MijnKNLTB open
   the tournament, go to *Onderdelen* and click your category (the page with the list *Inschrijvingen*; it
   exists before the schedule does). Start the bookmark there and tap **Send to padel app**: the category
@@ -280,13 +287,30 @@ The round icons at the top right (a menu button on a phone) lead to:
   leaderboard's players ("5th of 68") where there is a leaderboard column for it.
   "By rating gap" and "By situation" split the win % and the performance: clear favourite, about even
   or clear underdog; first match of the day or later; new or familiar opponents; even or uneven pairs.
-  A group shows from 5 matches.
+  "By round", "By category" and "By match length" do the same for group and knock-out matches, men's and mixed, and
+  short and long matches, and "By club" is a table of where you played. The length is only on pages of the old
+  MijnKNLTB site, so newer matches have none. A group shows from 5 matches.
 - **What-if calculator**: expected score, win chance, break-even margin and the rating change per
   scoreline. `/whatif?a=<id>,<id>&b=<id>,<id>` fills the players in.
 - **Annotations**: side (L/R) per match, player genders, notes and exclusions. Saved as you tap.
   Genders are inferred from the draws (HD / Heren = man, DD / Dames = woman, the partner in a
   mixed GD draw is the opposite); a gender you set by hand always wins and is never overwritten.
 - **Import**, **Data checks**, **Settings**.
+
+### Backup
+
+Settings has **Download a backup**: everything in the app as one file, `padel-backup-<date>.db`. Your notes, sides,
+stars and hand-set genders are only in the app, so make one now and then. It has other players' names and ratings
+in it: keep it to yourself.
+
+The file is a complete padel database. To put it back:
+
+- **On your PC**: close the app, rename the file to `padel.db` and put it in the `data` folder (keep the old one
+  under another name).
+- **Online**: into an empty database, with
+  `python scripts/migrate_to_cloud.py --source sqlite:///C:/path/to/padel-backup-2026-12-25.db --target <DATABASE_URL>`.
+  Into the database you already have, add `--dry-run` first to see what would change. `--overwrite` makes the
+  backup win where both have a row; matches that came in after the backup stay.
 
 The player picker at the top of the analysis pages chooses whose matches you look at (`/?player=<id>` does the
 same); on someone else's Dashboard, "Compare with me" and "Back to me" take you on. A player's name in any
@@ -307,6 +331,7 @@ padel/
 │  ├─ rating.py        the rating formula and derived quantities   (pure functions)
 │  ├─ importer.py      validation, de-duplication, idempotent import
 │  ├─ db.py            SQLAlchemy 2 models, settings, DataFrame loaders
+│  ├─ backup.py        everything as one SQLite file (the button in Settings)
 │  ├─ metrics.py       the derived match table + all aggregations  (pandas only)
 │  ├─ ui.py            shared NiceGUI helpers: data context, pickers, tables, charts
 │  ├─ core/            config (paths, env vars), theme (look + page shell), db (migration runner)

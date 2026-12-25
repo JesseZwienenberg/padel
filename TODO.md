@@ -13,6 +13,11 @@ review are built, except importing a whole folder (N3), which turned out not to 
 
 ## Known limits
 
+- **What the new KNLTB page leaves out.** profiel.knltb.nl gives no match length, and often no round for a
+  tournament match: those are left out of "By match length" and shown as "Round not known". The tournament's own
+  pages on MijnKNLTB may have them (not checked); the category run does not read them.
+- **"What's new" starts with the first import after 25 December 2026** (`matches.news_at` is empty for what was stored
+  before). A match that gets its rating in a later import counts as news up to 60 days after it was played.
 - **Records for everyone and the pair leaderboard** count the matches in the database. Of a player without an
   own imported page only the matches with or against imported players are there, so a streak or a total of theirs
   can be wrong; both views say so or can be cut to a group.
