@@ -267,7 +267,7 @@ The round icons at the top right (a menu button on a phone) lead to:
   MijnKNLTB). Do it again when more teams have registered: the group is updated.
   Once the draw is made, the bookmark also brings the groups of the category (Groep A, B, ...): *My group* then
   shows every team's chance to win it and to end in the first two (on the ratings and on form), your win chance
-  against each, and the schedule with the results. To update only the groups, start the bookmark on the page of a
+  against each, and the schedule with the results (the rounds, as long as there are no dates). To update only the groups, start the bookmark on the page of a
   group (a few seconds), or save that page and upload it. "Teams
   against me" puts every registered team against you and your partner: win chance, the win chance on form
   (everyone's form rating, over their last 10 rated matches, in place of their rating), the rating gap between

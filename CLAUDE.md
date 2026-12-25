@@ -383,7 +383,11 @@ loader in `db.py` → use it.
   draw, nothing), matches with time and result from the `div.match` blocks (a bye has one side without links; one
   not played has no winner). The category run fetches every draw linked on the category page
   (`<section class="padel-app-draw">`); started on a draw page, the bookmark reads the groups in that page's menu
-  only (`groupsOnly`). `importer.import_draws` finds the category by player keys (more than half must be registered
+  or links only (`groupsOnly`). **A draw page arrives empty**: the standings and matches are two `form.js-async`
+  (`…/GetStandings`, `…/GetMatchesContent`) that the site fills in afterwards; `fill` in the script does the same,
+  and needs the `X-Requested-With` header (without it the answer is an empty page). With few groups the page has
+  links instead of the menu; the draw's number is then only in the "Favoriet" button (`_draw_key`). Before the
+  times are known a match has a round only (`DrawMatch.round`), and the page does not list them in that order. `importer.import_draws` finds the category by player keys (more than half must be registered
   there: a mixed group shares players with a men's one). `metrics.pool_view` / `pool_forecast`: every outcome of the
   open matches by its probability; order = wins, then the matches between equals, a circle shares its places
   (an assumption, not KNLTB's sets-and-games rule); a finished group keeps the page's order. The made-up page for

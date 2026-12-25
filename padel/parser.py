@@ -1285,6 +1285,7 @@ class DrawMatch:
     at: str | None = None           # "2026-11-24T18:00", or the day alone; None when not scheduled yet
     winner: int | None = None       # 1 or 2, None when not played yet
     sets: list[tuple[int, int]] = field(default_factory=list)
+    round: int | None = None        # 2 for "Ronde 2": the order of play while there are no times
 
 
 @dataclass
@@ -1305,7 +1306,7 @@ class DrawPage:
         return {"key": self.key, "name": self.name,
                 "teams": [[{"key": k, "name": n} for k, n in t] for t in self.teams],
                 "matches": [{"a": m.team1, "b": m.team2, "at": m.at, "winner": m.winner,
-                             "sets": [list(x) for x in m.sets]} for m in self.matches]}
+                             "sets": [list(x) for x in m.sets], "round": m.round} for m in self.matches]}
 
 
 _DRAW_RE = re.compile(rf"/tournament/({_GUID})/draw/(\d+)", re.I)
@@ -1375,5 +1376,7 @@ def _parse_draw(soup: Tag) -> DrawPage | None:
         at = pm.date.isoformat() if pm.date else None
         if at and clock:
             at += f"T{int(clock.group(1)):02d}:{clock.group(2)}"
-        page.matches.append(DrawMatch(a, b, at, pm.winner, pm.sets))
+        head = tag.select_one(".match__header")
+        rnd = re.search(r"\bronde\s+(\d+)", _clean(head.get_text(" ")) if head else "", re.I)
+        page.matches.append(DrawMatch(a, b, at, pm.winner, pm.sets, int(rnd.group(1)) if rnd else None))
     return page if len(page.teams) > 1 else None

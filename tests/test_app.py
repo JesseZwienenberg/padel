@@ -544,6 +544,15 @@ async def test_group_of_the_draw_shows_chances_and_opens_a_report(mixed_db, cate
     other = next(r["_i"] for r in pool.rows if r["vs_us"])
     user.find(marker="pool").trigger("report", other)
     await user.should_see("Win chance on form", retries=100)
+    # the draw is out, the times are not: the rounds instead
+    html = draw_html(teams[:3], [(1, 0, "", [], None, 2), (2, 0, "", [], None, 1), (2, 1, "", [], None, 3)], menu=False)
+    await user.open("/scouting")
+    upload = next(iter(user.find(marker="tournament-upload").elements))
+    await upload.handle_uploads([ui.upload.SmallFileUpload("c.html", "text/html", html.encode())])
+    await user.should_see("no date yet, against", retries=100)
+    await user.should_see("Round 1")
+    games = next(iter(user.find(marker="pool-matches").elements))
+    assert [r["round"] for r in games.rows] == [1, 2, 3] and "day" not in {col["name"] for col in games.columns}
 
 
 async def test_team_report_opens_from_the_pairs_table(mixed_db, user: User):
