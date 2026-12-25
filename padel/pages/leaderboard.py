@@ -1,4 +1,5 @@
-"""Leaderboard: every player in the database, sortable on any stat, with cutoffs on matches and rating."""
+"""Leaderboard: every player in the database, sortable on any stat, with cutoffs on matches and rating, and
+as a second view the pairs (`pair_board`)."""
 from __future__ import annotations
 
 from nicegui import run, ui
@@ -6,16 +7,41 @@ from nicegui import run, ui
 from padel import metrics
 from padel import ui as kit
 from padel.core import theme
+from padel.pages import pair_board
+
+VIEWS = {"players": "Players", "pairs": "Pairs"}
+CAPTIONS = {
+    "players": "Your players, or with the switch off everyone in the database. Tap a column header to sort; the "
+               "small number before a name is the rank on that column.",
+    "pairs": pair_board.CAPTION}
 
 
 def render() -> None:
     c = kit.ctx()
-    with theme.page_shell("Leaderboard", active="leaderboard", subtitle=(
-            "Your players, or with the switch off everyone in the database. Tap a column header to sort; the "
-            "small number before a name is the rank on that column.")):
+    with theme.page_shell("Leaderboard", active="leaderboard"):
         if kit.no_data(c):
             return
-        _leaderboard(c)
+        # /leaderboard?view=pairs opens that view; ?sort= is about the players
+        wanted = "players" if kit.query("sort") else kit.query("view")
+        state = kit.load_prefs("leaderboard_view", {"view": "players"})
+        if wanted in VIEWS:
+            state["view"] = wanted
+        if state["view"] not in VIEWS:
+            state["view"] = "players"
+
+        @ui.refreshable
+        def view() -> None:
+            ui.label(CAPTIONS[state["view"]]).classes("ph-muted text-sm")
+            {"players": _leaderboard, "pairs": pair_board.section}[state["view"]](kit.ctx())
+
+        def choose(e) -> None:
+            state["view"] = e.value
+            kit.save_prefs("leaderboard_view", state)
+            view.refresh()
+
+        ui.toggle(VIEWS, value=state["view"], on_change=choose).props("unelevated rounded no-caps").mark(
+            "leaderboard-view")
+        view()
 
 
 def _why_hidden(c: kit.Ctx, board, pid: int, min_matches: int, min_rating: float | None,

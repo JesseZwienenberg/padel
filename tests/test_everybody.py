@@ -1,0 +1,114 @@
+"""The views over all players: the pair leaderboard (N5)."""
+import copy
+
+import pandas as pd
+import pytest
+from nicegui.testing import User
+
+from padel import db, importer, metrics
+from padel import ui as kit
+
+NAMES = {1: "Dirk", 2: "Anna", 3: "Cees", 4: "Bibi", 5: "Egon"}
+
+
+def raw(*matches) -> pd.DataFrame:
+    """(day, (a, b), (c, d), winner[, sets]): everybody rated 6.0 minus a tenth of their number."""
+    rows = []
+    for i, (day, one, two, winner, *sets) in enumerate(matches):
+        sets = sets[0] if sets else [(6, 4), (6, 4)]
+        sets = sets if winner == 1 else [(b, a) for a, b in sets]
+        row = {"match_id": 100 + i, "date": pd.Timestamp(day), "season": "2025 - 2026", "event_name": "Toernooi",
+               "draw": "", "round": "", "event_type": "tournament", "location": "", "sets": sets, "winner": winner,
+               "reported_change": -0.1, "walkover": False, "retired": False}
+        for slot, pid in zip(("t1p1", "t1p2", "t2p1", "t2p2"), (*one, *two)):
+            row |= {f"{slot}_id": pid, f"{slot}_name": NAMES[pid], f"{slot}_gender": "F" if pid in (2, 4) else "M",
+                    f"{slot}_rating": 6.0 - pid / 10}
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+@pytest.fixture()
+def table():
+    return metrics.match_tables(raw(
+        ("2026-01-10", (1, 2), (3, 4), 1), ("2026-01-10", (4, 3), (2, 1), 2), ("2026-02-01", (1, 2), (3, 5), 2),
+        ("2026-02-08", (1, 3), (2, 4), 1, [(7, 6), (6, 7), (7, 6)]), ("2026-03-01", (1, 5), (2, 3), 1)))
+
+
+def test_pairs_count_each_match_once_and_in_either_order(table):
+    df = metrics.pair_leaderboard(table, NAMES, min_matches=1)
+    by = df.set_index("pair_name")
+    assert len(df) == 7 and df["pair_name"].is_unique
+    anna_dirk = by.loc["Anna / Dirk"]                           # alphabetical, whatever the ids or the page's order
+    assert (anna_dirk["p1_id"], anna_dirk["p2_id"]) == (2, 1)
+    assert (anna_dirk["matches"], anna_dirk["wins"], anna_dirk["losses"]) == (3, 2, 1)
+    assert anna_dirk["net_gain"] == pytest.approx(0.1) and anna_dirk["last_played"] == pd.Timestamp("2026-02-01")
+    one = table[(table["player_id"] == 1) & (table["partner_id"] == 2)]
+    prs = metrics.period_performance_ratings(one)
+    assert anna_dirk["team_perf_rating"] == pytest.approx(prs.team)
+    assert df["team_perf_rating"].is_monotonic_increasing       # the strongest play first
+
+
+def test_pairs_filters(table):
+    kw = dict(names=NAMES, min_matches=1)
+    assert set(metrics.pair_leaderboard(table, NAMES, min_matches=2)["pair_name"]) == {"Anna / Dirk", "Bibi / Cees"}
+    assert set(metrics.pair_leaderboard(table, only={1, 2, 3}, **kw)["pair_name"]) == {
+        "Anna / Dirk", "Cees / Dirk", "Anna / Cees"}
+    genders = {1: "M", 2: "F", 3: "M", 4: "F", 5: None}
+    assert set(metrics.pair_leaderboard(table, gender="F", genders=genders, **kw)["pair_name"]) == {"Anna / Bibi"}
+    assert set(metrics.pair_leaderboard(table, gender="M", genders=genders, **kw)["pair_name"]) == {"Cees / Dirk"}
+    assert set(metrics.pair_leaderboard(table, gender="X", genders=genders, **kw)["pair_name"]) == {
+        "Anna / Dirk", "Bibi / Cees", "Anna / Cees"}
+    assert len(metrics.pair_leaderboard(table, played_since="2026-02-08", **kw)) == 4
+    assert metrics.pair_leaderboard(table, NAMES, min_matches=9).empty
+    assert metrics.pair_leaderboard(metrics.match_tables(raw()), NAMES).empty
+    assert set(metrics.PAIR_LOWER_FIRST) <= set(metrics.PAIR_COLUMNS) <= set(kit.COLUMNS)
+
+
+def test_a_match_one_of_the_pair_left_out_does_not_count():
+    r = raw(("2026-01-10", (1, 2), (3, 4), 1), ("2026-01-11", (1, 2), (3, 4), 1))
+    for pid in (1, 2):
+        ann = pd.DataFrame([{"match_id": 100, "player_id": pid, "side": None, "note": None, "exclude": True}])
+        df = metrics.pair_leaderboard(metrics.match_tables(r, annotations=ann, drop_excluded=True), NAMES, 1)
+        assert df.set_index("pair_name").loc["Anna / Dirk", "matches"] == 1
+        assert df.set_index("pair_name").loc["Bibi / Cees", "matches"] == 2
+
+
+# ------------------------------------------------------------------ the pages
+
+@pytest.fixture()
+def two_pages(db_url, page, history_page, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    with db.session_scope(db_url) as s:
+        me = importer.import_page(s, copy.deepcopy(page), "daan.html").owner_player_id
+        importer.import_page(s, copy.deepcopy(history_page), "olaf.html")
+        db.set_setting(s, "me_player_id", me)
+        gid = db.create_group(s, "HD 5")
+        db.set_group_members(s, gid, [me, *sorted(p.id for p in s.query(db.Player).limit(6))])
+    kit.refresh()
+    yield db_url
+    kit.refresh()
+
+
+def _set(user: User, marker: str, value) -> None:
+    next(iter(user.find(marker=marker).elements)).set_value(value)
+
+
+async def test_pairs_view(two_pages, user: User):
+    await user.open("/leaderboard")
+    _set(user, "leaderboard-view", "pairs")
+    await user.should_see("at least 5 matches together")
+    _set(user, "pairs-min", 1)
+    await user.should_see("at least 1 match together · both one of my players")
+    rows = next(iter(user.find(marker="pairs-table").elements)).rows
+    assert rows[0]["_name"] and rows[0]["_name2"] and rows[0]["_id"] != rows[0]["_id2"] and rows[0]["_rank"] == 1
+    me = kit.ctx().me_id
+    assert all(r["_sel"] == (me in (r["_id"], r["_id2"])) for r in rows) and any(r["_sel"] for r in rows)
+    assert any(r["pair_rating"] for r in rows)
+    mine = len(rows)
+    _set(user, "pairs-mine", False)
+    await user.should_not_see("both one of my players")
+    assert len(next(iter(user.find(marker="pairs-table").elements)).rows) > mine
+    await user.open("/leaderboard")                                     # the view is remembered
+    await user.should_see(marker="pairs-summary")
+    await user.open("/leaderboard?sort=win_pct")                        # a link that sorts players shows players
+    await user.should_see(marker="min-matches")

@@ -15,7 +15,7 @@ from typing import Callable
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-from nicegui import app, ui
+from nicegui import app, run, ui
 
 from padel import db, metrics
 from padel.core import theme
@@ -401,6 +401,28 @@ def phone_filters(label: str = "Filters"):
         yield
 
 
+def with_tables(c: Ctx, draw: Callable[[pd.DataFrame], None]) -> None:
+    """Draw something that needs everybody's match table (`Ctx.tables`): at once when it is there or small,
+    else after a note, when a worker thread has made it (a page has to be sent within seconds)."""
+    if c.tables_ready():
+        draw(c.tables())
+        return
+    box = ui.column().classes("w-full gap-4")
+    with box, ui.row().classes("items-center gap-3"):
+        ui.spinner(size="md")
+        ui.label("Going through everybody's matches. This takes a moment, once.").classes("ph-muted text-sm")
+
+    async def build() -> None:
+        t = await run.io_bound(c.tables)
+        if box.is_deleted:          # another view was chosen in the meantime
+            return
+        box.clear()
+        with box:
+            draw(t)
+
+    ui.timer(0.05, build, once=True)
+
+
 def empty_selection() -> None:
     theme.note("No rated matches for this selection.", "warning")
 
@@ -430,6 +452,9 @@ COLUMNS: dict[str, tuple[str, str | None, str | None]] = {
     "round": ("Round", None, None), "event_type": ("Type", None, None), "location": ("Location", None, None),
     "partner": ("Partner", None, None), "opponents": ("Opponents", None, None),
     "opponent": ("Opponent", None, None), "pair": ("Opponent pair", None, None),
+    # pair leaderboard (one row per pair, over their matches together)
+    "pair_name": ("Pair", None, None),
+    "pair_rating": ("Avg rating now", "f4", "The average of the two players' ratings now."),
     "opp1": ("Opponent 1", None, None), "opp2": ("Opponent 2", None, None), "result": ("Result", None, None),
     "sets": ("Score", None, None), "side": ("Side", None, None), "note": ("Note", None, None),
     "month": ("Month", "month", None), "weekday": ("Weekday", None, None),
@@ -985,8 +1010,9 @@ def ranked_rows(df: pd.DataFrame, cols: list[str], fmts: dict[str, str | None], 
     """The rows of a ranked table, sorted on `sort`: each has its `_rank`, `_sel` is true for the row whose
     `id_column` is `selected_id`, and when that row is more than `pin_after` rows down a copy of it
     (`_pin`, `_i` -1) comes first. `extra` maps row keys to columns of `df` that are not shown as
-    columns: `_id` (the row's id, for links), `_note` (small text after the name) and `_dim`
-    (true = the cells in the table's `dim_columns` are greyed)."""
+    columns: `_id` (the row's id, for links), `_note` (small text after the name), `_dim`
+    (true = the cells in the table's `dim_columns` are greyed), `_sel` (which rows to highlight) and, for a
+    pair, `_name` / `_name2` with `_id` / `_id2`: two names in the first column, each its own link."""
     df, rank = sort_ranked(df, sort, ascending, fmts.get(sort))
     rows = _rows(df, cols, fmts)
     pos = None
@@ -997,9 +1023,12 @@ def ranked_rows(df: pd.DataFrame, cols: list[str], fmts: dict[str, str | None], 
             row[key] = _cell(df[col].iloc[i])
         if "_id" in row:
             row["_who"] = who(row["_id"])
-        row["_sel"] = selected_id is not None and int(df[id_column].iloc[i]) == selected_id
-        if row["_sel"]:
-            pos = i
+        if "_id2" in row:
+            row["_who2"] = who(row["_id2"])
+        if "_sel" not in row:           # (a caller can say itself which rows to highlight)
+            row["_sel"] = selected_id is not None and int(df[id_column].iloc[i]) == selected_id
+            if row["_sel"]:
+                pos = i
     if pos is not None and pos >= pin_after:
         rows.insert(0, {**rows[pos], "_i": -1, "_pin": True})
     return rows
@@ -1040,7 +1069,9 @@ def ranked_table(df: pd.DataFrame, columns: list[str], *, sort: str, ascending: 
         </q-th>""")
     t.add_slot(f"body-cell-{cols[0]}", """
         <q-td :props="props">
-          <span class="ph-rank">{{ props.row._rank ?? '' }}</span><a v-if="props.row._id != null"
+          <span class="ph-rank">{{ props.row._rank ?? '' }}</span><template v-if="props.row._id2 != null"><a
+            :class="['ph-link', props.row._who]" :href="'/player?id=' + props.row._id">{{ props.row._name }}</a> / <a
+            :class="['ph-link', props.row._who2]" :href="'/player?id=' + props.row._id2">{{ props.row._name2 }}</a></template><a v-else-if="props.row._id != null"
             :class="['ph-link', props.row._who]" :href="'/player?id=' + props.row._id">{{ props.value }}</a><template v-else>{{ props.value }}</template>
           <span v-if="props.row._note" class="ph-rownote">{{ props.row._note }}</span>
           <q-icon v-if="props.row._pin" name="push_pin" size="14px" class="q-ml-xs ph-pin-icon"/>

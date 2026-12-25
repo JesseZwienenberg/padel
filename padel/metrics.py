@@ -1589,6 +1589,59 @@ def filter_leaderboard(board: pd.DataFrame, min_matches: int | None = LEADERBOAR
     return out.reset_index(drop=True)
 
 
+# ------------------------------------------------------------------ pairs, head-to-head and records of everybody
+#
+# These work on the long table of `match_tables` (kit: `Ctx.tables()`): one row per match and player.
+
+PAIR_MIN_MATCHES = 5        # default: pairs with fewer matches together are hidden
+PAIR_COLUMNS = ["pair_name", "pair_rating", "team_perf_rating", "perf_offset", "matches", "wins", "losses", "win_pct",
+                "net_gain", "games_won_pct", "wins_above_expected", "last10_win_pct", "current_streak",
+                "longest_win_streak", "avg_opp_avg", "last_played"]
+PAIR_LOWER_FIRST = {"pair_name", "pair_rating", "team_perf_rating", "perf_offset", "losses", "net_gain", "avg_opp_avg"}
+
+
+def _per_pair(t: pd.DataFrame) -> pd.DataFrame:
+    """One row per match and pair (the partner with the lower id stands for the two), with `_pair` as
+    (id, id). A match that either of them left out ("exclude") is not in the long table twice: left out."""
+    both = set(zip(t["match_id"], t["player_id"]))
+    d = t[(t["player_id"] < t["partner_id"]).to_numpy()
+          & np.fromiter(((m, p) in both for m, p in zip(t["match_id"], t["partner_id"])), bool, len(t))]
+    return d.assign(_pair=list(zip(d["player_id"], d["partner_id"])))
+
+
+def pair_leaderboard(t: pd.DataFrame, names: dict[int, str], min_matches: int = PAIR_MIN_MATCHES,
+                     only: set[int] | None = None, gender: str | None = None, genders: dict | None = None,
+                     played_since=None) -> pd.DataFrame:
+    """One row per pair with at least `min_matches` matches together: `p1_id` / `p2_id` / `p1` / `p2` and the
+    numbers of `summaries` over the matches they played as partners (PAIR_COLUMNS; `pair_rating` is for
+    the caller to fill in). `net_gain` is what each of them won, `perf_offset` how far from their ratings
+    they played together. only: both have to be in it; gender: "M", "F" or "X" (one of each)."""
+    cols = ["p1_id", "p2_id", "p1", "p2", *PAIR_COLUMNS]
+    d = _per_pair(t) if len(t) else t
+    if len(d):
+        n = d.groupby(["player_id", "partner_id"])["match_id"].transform("size")
+        d = d[n >= max(1, min_matches)]
+    if only is not None and len(d):
+        d = d[d["player_id"].isin(only) & d["partner_id"].isin(only)]
+    if gender and len(d):
+        sexes = [{(genders or {}).get(a), (genders or {}).get(b)} for a, b in zip(d["player_id"], d["partner_id"])]
+        want = {"M": {"M"}, "F": {"F"}, "X": {"M", "F"}}[gender]
+        d = d[[s == want for s in sexes]]
+    if not len(d):
+        return pd.DataFrame(columns=cols)
+    d = d.assign(_order=np.arange(len(d))).sort_values(["player_id", "partner_id", "_order"])
+    out = summaries(d, "_pair").reset_index()
+    out["p1_id"], out["p2_id"] = [p[0] for p in out["_pair"]], [p[1] for p in out["_pair"]]
+    # the names of a pair in alphabetical order
+    flip = [names.get(a, "?").lower() > names.get(b, "?").lower() for a, b in zip(out["p1_id"], out["p2_id"])]
+    out.loc[flip, ["p1_id", "p2_id"]] = out.loc[flip, ["p2_id", "p1_id"]].to_numpy()
+    out["p1"], out["p2"] = out["p1_id"].map(names).fillna("?"), out["p2_id"].map(names).fillna("?")
+    out["pair_name"], out["pair_rating"] = out["p1"] + " / " + out["p2"], np.nan
+    if played_since:
+        out = out[pd.to_datetime(out["last_played"]) >= pd.Timestamp(played_since)]
+    return out[cols].sort_values(["team_perf_rating", "matches"], ascending=[True, False]).reset_index(drop=True)
+
+
 # ------------------------------------------------------------------ groups and scouting
 
 def match_names(text: str, labels: dict[int, str]) -> tuple[list[int], list[str]]:
