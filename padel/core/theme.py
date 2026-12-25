@@ -157,6 +157,8 @@ html, body {{ background:{BG}; color:var(--ph-ink);
 .ph-matchrow-top > div:first-child {{ display:flex; gap:9px; align-items:baseline; min-width:0; }}
 .ph-matchrow-names {{ display:flex; flex-wrap:wrap; gap:0 5px; margin-top:3px; font-size:13px; line-height:1.5; }}
 .ph-matchrow-extra {{ margin-top:3px; font-size:11.5px; color:var(--ph-muted); line-height:1.45; }}
+/* controls that fold away on a phone (kit.phone_filters) */
+.ph-filters {{ display:flex; flex-direction:column; gap:16px; }}
 /* Compare: key stats side by side */
 .ph-compare-wrap {{ overflow-x:auto; width:100%; }}
 .ph-compare {{ width:100%; border-collapse:collapse; font-size:13.5px; }}
@@ -191,6 +193,8 @@ a.ph-link.ph-other:hover {{ color:{ACCENT}; border-bottom-color:{ACCENT}; }}
   .ph-table td {{ max-width:150px; padding:6px 8px; }} .ph-table th {{ padding:6px 8px; }}
   .ph-table td:first-child {{ max-width:130px; }}
   .ph-wide-only {{ display:none; }} .ph-phone-only {{ display:block; }}
+  .ph-filters {{ display:none; }} .ph-filters.ph-open {{ display:flex; }}
+  .ph-filter-toggle {{ display:inline-flex; padding:4px 14px; }}
   /* the leaderboard's name column: the whole name, on two lines when needed, instead of "Daan Dui…" */
   .ph-ranked td:first-child {{ max-width:46vw; min-width:132px; white-space:normal; overflow:visible;
     line-height:1.25; padding-left:34px; text-indent:-28px; }}

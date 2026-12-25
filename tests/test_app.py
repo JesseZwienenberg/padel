@@ -115,6 +115,17 @@ async def test_leaderboard_cutoffs(filled_db, user: User):
     await user.should_see("2 of 100 players · at least 10 matches · my players")
 
 
+async def test_leaderboard_filters_fold_away_on_a_phone(filled_db, user: User):
+    """The stylesheet hides the panel on a phone until the button opens it; it is always in the page."""
+    await user.open("/leaderboard")
+    panel = next(e for e in user.find(kind=ui.element).elements if "ph-filters" in e.classes)
+    assert "ph-open" not in panel.classes
+    user.find(marker="filters-toggle").click()
+    assert "ph-open" in panel.classes
+    user.find(marker="filters-toggle").click()
+    assert "ph-open" not in panel.classes
+
+
 @pytest.fixture()
 def mixed_db(filled_db, history_page):
     """My page and Olaf's: Olaf's opponents never played me, so they are not my players."""

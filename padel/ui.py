@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import math
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Callable
 
@@ -360,6 +361,24 @@ def perspective_bar(c: Ctx, on_change: Callable[[], None], seasons: bool = True)
                     "flex:1 1 220px;max-width:460px")
 
     bar()
+
+
+@contextmanager
+def phone_filters(label: str = "Filters"):
+    """Controls that are always there on a wide screen and fold away behind one button on a phone (the
+    stylesheet decides, the server does not know the width). They start folded."""
+    toggle = ui.button(label, icon="tune", color=None).props("outline rounded no-caps dense").classes(
+        "ph-phone-only ph-filter-toggle").mark("filters-toggle")
+    panel = ui.element("div").classes("ph-filters w-full")
+
+    def flip() -> None:
+        shown = "ph-open" in panel.classes
+        panel.classes(remove="ph-open") if shown else panel.classes(add="ph-open")
+        toggle.props(f"icon={'tune' if shown else 'expand_less'}")
+
+    toggle.on_click(flip)
+    with panel:
+        yield
 
 
 def empty_selection() -> None:
