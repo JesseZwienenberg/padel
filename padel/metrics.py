@@ -1989,6 +1989,90 @@ def everyones_records(t: pd.DataFrame, names: dict[int, str], top: int = RECORDS
     return out
 
 
+# ------------------------------------------------------------------ what's new: what the last import brought
+
+NEWS_SESSION_HOURS = 6          # imports closer together than this are one ("my page, then the others")
+NEWS_RECORD_MATCHES = 10        # a record is only news on top of at least this many matches
+NEWS_MOVERS = 8
+
+
+def latest_news(raw: pd.DataFrame, after=None) -> dict | None:
+    """The matches of the last import that brought any: {"first", "last" (its moments, UTC), "ids"}. None as
+    long as nothing was imported since the app writes this down (`matches.news_at`), or nothing after the
+    moment `after` (what was seen before)."""
+    if raw.empty or "news_at" not in raw:
+        return None
+    at = pd.to_datetime(raw["news_at"])
+    if after is not None:
+        at = at.where(at > pd.Timestamp(after))
+    moments = sorted(at.dropna().unique(), reverse=True)
+    if not moments:
+        return None
+    first = last = pd.Timestamp(moments[0])
+    for m in moments[1:]:
+        if first - pd.Timestamp(m) > pd.Timedelta(hours=NEWS_SESSION_HOURS):
+            break
+        first = pd.Timestamp(m)
+    return {"first": first, "last": last, "ids": set(raw.loc[at >= first, "match_id"].astype(int))}
+
+
+def _last_rating(t: pd.DataFrame) -> float | None:
+    after = t["rating_after"].dropna()
+    return float(after.iloc[-1]) if len(after) else None
+
+
+def my_news(t: pd.DataFrame, ids: set[int]) -> dict:
+    """What the matches `ids` did to the player of the match table `t`: "matches" (theirs among them),
+    "before" / "after" (the rating after the last match without and with them) and "records" (`records`
+    set or beaten in them, each with "was", the old value)."""
+    new = t["match_id"].isin(ids)
+    old = t[~new]
+    out = {"matches": t[new], "before": _last_rating(old), "after": _last_rating(t), "records": []}
+    if len(old) >= NEWS_RECORD_MATCHES and new.any():
+        # without the new matches; the order of the others stays what it is
+        was = {r["record"]: r for r in records(old)}
+        for r in records(t):
+            if r["good"] is not True:
+                continue
+            before = was.get(r["record"])
+            beaten = r["match_id"] in ids if r["match_id"] is not None else before is None or before["value"] != r["value"]
+            if beaten:
+                out["records"].append({**r, "was": before["value"] if before else None})
+    return out
+
+
+def players_news(t: pd.DataFrame, ids: set[int], mine: set[int], me: int | None,
+                 min_matches: int = LEADERBOARD_MIN_MATCHES) -> dict:
+    """What the matches `ids` did to my players (`mine`), from everybody's long table `t` (`match_tables`), by the
+    rating after each one's last match without and with them:
+    movers: [player_id, before, after, change (of the rating number: negative = better), matches (new)], the
+    biggest change first; place / place_before / n: my place among my players with at least `min_matches`
+    matches; passed / passed_by: the ids of those I passed and who passed me."""
+    d = t[t["player_id"].isin(set(mine) | ({me} if me is not None else set()))].dropna(subset=["rating_after"])
+    new = d["match_id"].isin(ids)
+    last = pd.DataFrame({"before": d[~new].groupby("player_id")["rating_after"].last(),
+                         "after": d.groupby("player_id")["rating_after"].last(),
+                         "matches": new.groupby(d["player_id"]).sum()}).dropna(subset=["before", "after"])
+    last["change"] = last["after"] - last["before"]
+    moved = last[(last["matches"] > 0) & (last["change"].abs() >= 0.00005) & (last.index != me)]
+    movers = moved.reindex(moved["change"].abs().sort_values(ascending=False).index)
+    out = {"movers": movers.reset_index()[["player_id", "before", "after", "change", "matches"]].astype(
+        {"matches": int}), "place": None, "place_before": None, "n": 0, "passed": [], "passed_by": []}
+    counts = t[t["player_id"].isin(last.index)].groupby("player_id").size()
+    board = last[last.index.map(counts) >= min_matches]
+    if me is None or me not in last.index or me not in board.index:
+        return out
+    mine_before, mine_after = board.at[me, "before"], board.at[me, "after"]
+    others = board.drop(index=me)
+    out["n"] = len(board)
+    out["place_before"] = 1 + int((others["before"] < mine_before).sum())
+    out["place"] = 1 + int((others["after"] < mine_after).sum())
+    near = others.reindex((others["after"] - mine_after).abs().sort_values(kind="mergesort").index)
+    out["passed"] = [int(p) for p in near.index[(near["before"] < mine_before) & (near["after"] > mine_after)]]
+    out["passed_by"] = [int(p) for p in near.index[(near["before"] > mine_before) & (near["after"] < mine_after)]]
+    return out
+
+
 # ------------------------------------------------------------------ season review
 
 SEASON_HIGHLIGHTS = ("Best win (strongest opponents beaten)", "Biggest upset", "Biggest single improvement",

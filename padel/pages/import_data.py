@@ -95,14 +95,15 @@ def render() -> None:
         _save_all_help()
 
         busy = {"on": False}    # an import is running: the button keeps its spinner, a second tap does nothing
+        brought = {"news": False}       # the last import brought something for "What's new" on the Dashboard
 
         def import_all(ready: list[tuple[dict, str]]) -> list:
-            results = []
+            results, now = [], db.utcnow()      # one moment for everything this tap brings in (What's new)
             for f, season in ready:
                 with db.session_scope() as s:
                     results.append((f["name"], importer.import_page(
                         s, f["page"], filename=f["name"], season=season,
-                        update_scores=bool(f.get("update_scores")))))
+                        update_scores=bool(f.get("update_scores")), now=now)))
             kit.refresh()
             kit.ctx()       # reload the data here too, so the page stays responsive meanwhile
             return results
@@ -111,6 +112,7 @@ def render() -> None:
             if busy["on"]:
                 return
             busy["on"] = True
+            before = metrics.latest_news(kit.ctx().raw)
             button.props(add="loading")
             status.set_visibility(True)
             try:
@@ -128,6 +130,8 @@ def render() -> None:
                 return
             messages.clear()
             notes.clear()
+            after = metrics.latest_news(kit.ctx().raw)
+            brought["news"] = after is not None and (before is None or after["last"] > before["last"])
             for name, res in results:
                 messages.append(f"{name}: {res.n_new} new matches, {res.n_existing} already present, "
                                 f"{res.n_players_new} new players."
@@ -154,6 +158,10 @@ def render() -> None:
             else:
                 for msg in messages:
                     theme.note(msg, "ok")
+            if messages and brought["news"] and c.me_id is not None:
+                ui.button("See what's new", icon="celebration",
+                          on_click=lambda: ui.navigate.to(kit.player_url(c.me_id) + "&news=1")).props(
+                    "unelevated rounded no-caps").mark("see-news")
             for msg in notes:
                 theme.note(msg)
             if from_site and not files and not messages:

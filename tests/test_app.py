@@ -233,6 +233,7 @@ async def test_import_fixture_shows_and_stores_match_count(empty_db, user: User,
     user.find(marker="import-button").click()
     await user.should_see(f"{FIXTURE_NAME}: 62 new matches, 0 already present", retries=100)
     await user.should_see("62 matches and")
+    await user.should_see(marker="see-news")
     with db.session_scope(empty_db) as s:
         assert s.query(db.Match).count() == 62
 
@@ -242,6 +243,7 @@ async def test_import_fixture_shows_and_stores_match_count(empty_db, user: User,
     await user.should_see("0 new, 62 already in the database")
     user.find(marker="import-button").click()
     await user.should_see(f"{FIXTURE_NAME}: 0 new matches, 62 already present", retries=100)
+    await user.should_not_see(marker="see-news")                # nothing came in, so nothing is new
 
 
 async def test_import_button_shows_it_is_busy(empty_db, user: User, html, monkeypatch):

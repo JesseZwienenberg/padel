@@ -460,6 +460,8 @@ COLUMNS: dict[str, tuple[str, str | None, str | None]] = {
     "last": ("Date", "date", "The day of the last match there."), "classes": ("Category", None, None),
     "reached": ("Reached", None, "How far you got. Tournaments of which the KNLTB page gives no rounds say so."),
     "rating_before": ("Rating before", "f4", None),
+    # what's new (metrics.players_news)
+    "change": ("Change", "chg4", "Negative (green) = improvement: a lower rating is better."), "new_matches": ("New matches", "int", None),
     "round": ("Round", None, None), "event_type": ("Type", None, None), "location": ("Location", None, None),
     "partner": ("Partner", None, None), "opponents": ("Opponents", None, None),
     "opponent": ("Opponent", None, None), "pair": ("Opponent pair", None, None),

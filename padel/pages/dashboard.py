@@ -6,6 +6,7 @@ from nicegui import ui
 from padel import db, metrics
 from padel import ui as kit
 from padel.core import theme
+from padel.pages import news
 
 
 def render() -> None:
@@ -20,6 +21,8 @@ def render() -> None:
             if t.empty:
                 kit.empty_selection()
                 return
+            if pid == c.me_id:
+                news.card(c)
             _body(c, pid, t)
 
         kit.perspective_bar(c, body.refresh)
