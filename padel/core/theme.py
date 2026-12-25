@@ -191,6 +191,12 @@ html, body {{ background:{BG}; color:var(--ph-ink);
 .ph-matrix th {{ padding:4px 7px; }}
 .ph-matrix td.ph-win {{ background:rgba(74,222,128,.09); }} .ph-matrix td.ph-loss {{ background:rgba(251,113,133,.09); }}
 .ph-matrix td.ph-self {{ background:rgba(255,255,255,.05); }} .ph-matrix td.ph-none {{ color:var(--ph-muted); opacity:.5; }}
+/* the records of everybody: the best five, value first */
+.ph-toprow {{ display:grid; grid-template-columns:minmax(64px,auto) 1fr; gap:12px; align-items:baseline; font-size:13.5px;
+  padding:7px 6px; margin:0 -6px; border-top:1px solid rgba(255,255,255,.06); border-radius:8px; overflow-wrap:anywhere; }}
+.ph-toprow.ph-first {{ border-top:0; margin-top:6px; }}
+.ph-toprow.ph-first .ph-topvalue {{ font-size:20px; font-weight:600; }}
+.ph-topvalue.ph-win {{ color:var(--ph-win); }}
 /* controls that fold away on a phone (kit.phone_filters) */
 .ph-filters {{ display:flex; flex-direction:column; gap:16px; }}
 /* Compare: key stats side by side */

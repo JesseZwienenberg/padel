@@ -1,4 +1,5 @@
-"""The views over all players: the pair leaderboard (N5) and the head-to-head matrix (N4)."""
+"""The views over all players: the pair leaderboard (N5), the head-to-head matrix (N4) and the records of
+everybody (A7)."""
 import copy
 
 import pandas as pd
@@ -89,6 +90,31 @@ def test_head_to_head_matrix(table):
     assert set(metrics.matrix_players(table, {1, 2, 4}, 8, together=True)) == {1, 2, 4}
 
 
+def test_everyones_records(table):
+    recs = {r["record"]: r for r in metrics.everyones_records(table, NAMES)}
+    upsets = recs["Biggest upsets"]["rows"]
+    assert len(upsets) == 5 and len({r["match_id"] for r in upsets}) == 5       # a match counts once, not per player
+    assert all(len(r["players"]) == 2 for r in upsets)
+    expected = sorted(table[table["won"]].drop_duplicates("match_id")["expected"])
+    assert [r["value"] for r in upsets] == [f"{e:.0%}" for e in expected]
+    longest = recs["Longest matches"]["rows"][0]
+    assert longest["value"] == "20-19" and longest["match_id"] == 103
+    most = recs["Most matches"]["rows"][0]
+    assert most["value"] == "5" and {p for r in recs["Most matches"]["rows"][:3] for p, _ in r["players"]} == {1, 2, 3}
+    assert recs["Most matches in one day"]["rows"][0]["value"] == "2"
+    pair = recs["Most matches as a pair"]["rows"][0]
+    assert {p for p, _ in pair["players"]} == {1, 2} and pair["detail"] == "2-1 together"
+    rivals = recs["Biggest rivals"]["rows"][0]
+    assert {p for p, _ in rivals["players"]} == {1, 3} and rivals["detail"] == "Dirk won 3, Cees won 1"
+    assert "Best win %" not in recs                                             # nobody has 20 matches
+    streak = recs["Longest win streaks"]["rows"][0]
+    assert streak["value"] == "2" and " to " in streak["detail"]
+    assert metrics.everyones_records(table.iloc[0:0], NAMES) == []
+    # one player of a pair in the selection: the match still counts, once
+    only = {r["record"]: r for r in metrics.everyones_records(table[table["player_id"] == 5], NAMES)}
+    assert len(only["Biggest upsets"]["rows"]) == 2
+
+
 # ------------------------------------------------------------------ the pages
 
 @pytest.fixture()
@@ -148,3 +174,23 @@ async def test_matrix_view_opens_the_matches(two_pages, user: User):
     await user.should_see(f"{metrics.wl(against)} · rating change")
     _set(user, "matrix-kind", "together")
     await user.should_see("who played with each other most")
+
+
+async def test_records_of_everyone(two_pages, user: User):
+    await user.open("/records")
+    await user.should_see("Bests")
+    _set(user, "records-view", "everyone")
+    for text in ("Biggest upsets", "Longest win streaks", "Biggest rivals", "their own page imported"):
+        await user.should_see(text)
+    _set(user, "everyone-season", "2026 - 2027")
+    await user.should_see("Biggest upsets")
+
+
+async def test_views_wait_for_a_big_database(two_pages, user: User, monkeypatch):
+    """Going through a big database happens after the page is sent, with a note in the meantime."""
+    monkeypatch.setattr(kit, "QUICK_BUILD_MATCHES", 0)
+    await user.open("/records?view=everyone")
+    await user.should_see("Biggest upsets", retries=100)
+    kit.refresh()
+    await user.open("/leaderboard?view=pairs")
+    await user.should_see(marker="pairs-summary", retries=100)

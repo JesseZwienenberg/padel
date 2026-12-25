@@ -1669,6 +1669,100 @@ def head_to_head_matrix(t: pd.DataFrame, ids: list[int], together: bool = False)
     return out
 
 
+RECORDS_TOP = 5
+RECORD_WIN_PCT_MATCHES = 20     # the best win % of everybody needs this many matches
+
+
+def everyones_records(t: pd.DataFrame, names: dict[int, str], top: int = RECORDS_TOP) -> list[dict]:
+    """The records of a whole group of players: [{"section", "record", "unit", "rows"}], each with its best
+    `top` rows {"players": [(id, name), ...], "value", "tone", "detail", "match_id", "player_id"} (the last
+    two for a record set in one match). `t`: the long table, already cut to the players and seasons asked for."""
+    out: list[dict] = []
+    if t.empty:
+        return out
+
+    def add(section: str, record: str, unit: str | None, rows: list[dict]) -> None:
+        if rows:
+            out.append({"section": section, "record": record, "unit": unit, "rows": rows})
+
+    def row(ids, value: str, detail: str, tone=None, match_id=None) -> dict:
+        ids = [int(i) for i in ids]
+        return {"players": [(i, names.get(i, "?")) for i in ids], "value": value, "tone": tone, "detail": detail,
+                "match_id": None if match_id is None else int(match_id), "player_id": ids[0]}
+
+    # ---- set in one match: each match once per team (also when only one of the two is in `t`)
+    m = t.assign(_a=np.minimum(t["player_id"], t["partner_id"]), _b=np.maximum(t["player_id"], t["partner_id"]))
+    m = m.drop_duplicates(["match_id", "_a", "_b"])
+
+    def best(d: pd.DataFrame, col: str, ascending: bool, text, tone=lambda r: None) -> list[dict]:
+        d = d.dropna(subset=[col]).sort_values([col, "date", "match_id"], ascending=[ascending, True, True]).head(top)
+        return [row((r["player_id"], r["partner_id"]), text(r), f"{r['date']:%d-%m-%Y} · {r['sets']} vs {r['opponents']}",
+                    tone(r), r["match_id"]) for r in d.to_dict("records")]
+
+    wins = m[m["won"]]
+    add("In one match", "Biggest upsets", "expected score before the match",
+        best(wins, "expected", True, lambda r: f"{r['expected']:.0%}"))
+    add("In one match", "Strongest teams beaten", "opponents' average rating",
+        best(wins, "opp_avg", True, lambda r: f"{r['opp_avg']:.4f}"))
+    add("In one match", "Biggest improvements", "rating change",
+        best(m, "gain", False, lambda r: change_text(r["gain"]), lambda r: change_tone(r["gain"])))
+    add("In one match", "Longest matches", "games won and lost, the winners first",
+        best(wins.assign(_n=wins["games_won"] + wins["games_lost"]), "_n", False,
+             lambda r: f"{r['games_won']}-{r['games_lost']}"))
+
+    # ---- over all matches of a player
+    s = summaries(t)
+
+    def leaders(d: pd.DataFrame, col: str, text, detail, ascending=False, tone=lambda r: None) -> list[dict]:
+        d = d.dropna(subset=[col]).assign(_id=lambda x: x.index)
+        d = d.sort_values([col, "matches", "_id"], ascending=[ascending, False, True]).head(top)
+        return [row([pid], text(r), detail(r), tone(r)) for pid, r in zip(d.index, d.to_dict("records"))]
+
+    of = lambda r: f"{r['wins']}-{r['losses']} in {r['matches']} matches"      # noqa: E731
+    at = t.dropna(subset=["rating_after"])
+    peak = at.loc[at.groupby("player_id")["rating_after"].idxmin()].set_index("player_id") if len(at) else at
+    add("Over all matches", "Highest peaks", "best rating after a match", leaders(
+        s, "rating_best", lambda r: f"{r['rating_best']:.4f}",
+        lambda r: f"{peak.at[r['_id'], 'date']:%d-%m-%Y} · {of(r)}", ascending=True))
+    add("Over all matches", "Most rating won", "net change", leaders(
+        s, "net_gain", lambda r: change_text(r["net_gain"]), of, tone=lambda r: change_tone(r["net_gain"])))
+    streak = []
+    for r in leaders(s[s["longest_win_streak"] > 1], "longest_win_streak", lambda r: str(r["longest_win_streak"]), of):
+        run = streaks(t[t["player_id"] == r["player_id"]])
+        streak.append({**r, "detail": f"{run['longest_from']:%d-%m-%Y} to {run['longest_to']:%d-%m-%Y}"})
+    add("Over all matches", "Longest win streaks", "matches in a row", streak)
+    add("Over all matches", "Best win %", f"from {RECORD_WIN_PCT_MATCHES} matches", leaders(
+        s[s["matches"] >= RECORD_WIN_PCT_MATCHES], "win_pct", lambda r: f"{r['win_pct']:.0f}%", of))
+    add("Over all matches", "Most wins above expected", None, leaders(
+        s, "wins_above_expected", lambda r: f"{r['wins_above_expected']:+.1f}", of))
+    add("Over all matches", "Most upsets", "wins as the underdog", leaders(
+        s[s["upsets"] > 0], "upsets", lambda r: str(r["upsets"]), of))
+
+    add("Activity", "Most matches", None, leaders(
+        s, "matches", lambda r: str(r["matches"]), lambda r: f"{r['wins']}-{r['losses']} · {r['days_played']} days played"))
+    days = t.groupby(["player_id", t["date"].dt.normalize()]).agg(n=("match_id", "size"), w=("won", "sum")).reset_index()
+    days = days.sort_values(["n", "w", "date"], ascending=[False, False, True]).head(top)
+    add("Activity", "Most matches in one day", None, [
+        row([r.player_id], str(r.n), f"{r.date:%d-%m-%Y} · {int(r.w)}-{int(r.n - r.w)}") for r in days.itertuples()])
+    add("Activity", "Most different partners", None, leaders(
+        s, "partners_n", lambda r: str(r["partners_n"]), lambda r: f"in {r['matches']} matches"))
+    pairs = m.groupby(["_a", "_b"]).agg(n=("match_id", "size"), w=("won", "sum")).reset_index()
+    pairs = pairs.sort_values(["n", "w", "_a"], ascending=[False, False, True]).head(top)
+    add("Activity", "Most matches as a pair", None, [
+        row([a, b], str(n), f"{int(w)}-{int(n - w)} together")
+        for a, b, n, w in pairs[["_a", "_b", "n", "w"]].itertuples(index=False, name=None)])
+    rivals = pd.concat([t[["player_id", "match_id", "won", col]].set_axis(["a", "match_id", "won", "b"], axis=1)
+                        for col in ("opp1_id", "opp2_id")])
+    rivals = rivals.assign(_x=np.minimum(rivals["a"], rivals["b"]), _y=np.maximum(rivals["a"], rivals["b"]))
+    first = rivals.assign(_w=(rivals["won"] == (rivals["a"] == rivals["_x"]))).drop_duplicates(["match_id", "_x", "_y"])
+    rivals = first.groupby(["_x", "_y"]).agg(n=("match_id", "size"), w=("_w", "sum")).reset_index()
+    rivals = rivals.sort_values(["n", "_x", "_y"], ascending=[False, True, True]).head(top)
+    add("Activity", "Biggest rivals", "matches against each other", [
+        row([x, y], str(n), f"{names.get(x, '?')} won {int(w)}, {names.get(y, '?')} won {int(n - w)}")
+        for x, y, n, w in rivals[["_x", "_y", "n", "w"]].itertuples(index=False, name=None)])
+    return out
+
+
 # ------------------------------------------------------------------ groups and scouting
 
 def match_names(text: str, labels: dict[int, str]) -> tuple[list[int], list[str]]:
