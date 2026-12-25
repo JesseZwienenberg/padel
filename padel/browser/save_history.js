@@ -297,6 +297,20 @@
       + ` data-profile="${attr(base)}">${found.join('')}</section>`;
   }
 
+  // A group's page comes without its standings and matches: the site asks for those two right after, with the
+  // header below (without it, it answers with an empty page). `what` is the end of that address.
+  async function fill(doc, what) {
+    const form = [...doc.querySelectorAll('form[action]')]
+      .find(f => f.getAttribute('action').split('?')[0].toLowerCase().endsWith('/' + what.toLowerCase()));
+    if (!form) return;
+    const r = await fetch(new URL(form.getAttribute('action'), TOURNEY).href,
+      { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+    if (!r.ok) throw new Error('a page answered ' + r.status);
+    const part = new DOMParser().parseFromString(await r.text(), 'text/html');
+    form.replaceWith(...part.body.childNodes);
+    await calm();
+  }
+
   // The groups (Groep A, B, ...) of a category: the pages behind `urls`, each with its standings and matches.
   // A knock-out draw has no standings and is left out.
   async function draws(urls) {
@@ -306,9 +320,13 @@
       if (stop.asked) break;
       say(`group ${found.length + 1}…`);
       let d;
-      try { d = await load(url); } catch (err) { trouble = err; continue; }
+      try {
+        d = await load(url);
+        await fill(d.doc, 'GetStandings');
+      } catch (err) { trouble = err; continue; }
       const heads = [...d.doc.querySelectorAll('table thead th')].map(x => x.textContent.trim().toLowerCase());
       if (!heads.includes('spelers') || !heads.includes('pt')) continue;
+      try { await fill(d.doc, 'GetMatchesContent'); } catch (err) { trouble = err; continue; }
       const parts = [...d.doc.querySelectorAll('.page-subhead, .module--card')].map(x => bare(x.cloneNode(true)).outerHTML);
       found.push(`<section class="padel-app-draw" data-url="${attr(d.url)}">${parts.join('')}</section>`);
     }
@@ -316,13 +334,17 @@
     return found;
   }
 
-  // started on the page of a group: all groups of the category (the menu on that page has them), nothing else
+  // started on the page of a group: all groups of the category, nothing else. The top of that page has them in a
+  // menu, or as links (then without the group itself)
   async function groupsOnly() {
-    const urls = [...document.querySelectorAll('.page-subhead select option')].map(o => o.value).filter(v => /\/draw\/\d+/i.test(v));
+    const number = u => (/\/draw\/(\d+)/i.exec(u) || [])[1];
+    const others = [...document.querySelectorAll('.page-subhead select option, .page-subhead a[href]')]
+      .map(o => o.value || o.getAttribute('href') || '').filter(number);
+    const urls = [...new Map([location.href, ...others].map(u => [number(u) || u, u])).values()];
     stop.asked = false;
     let found = [];
     let problem = '';
-    try { found = await draws(urls.length ? urls : [location.href]); } catch (err) { problem = err.message; }
+    try { found = await draws(urls); } catch (err) { problem = err.message; }
     delete box.dataset.busy;
     window.padelAppResult = { mode: 'groups', groups: found.length, problem };
     if (!found.length) {

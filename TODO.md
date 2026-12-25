@@ -36,8 +36,8 @@ review are built, except importing a whole folder (N3), which turned out not to 
 - **Tournament rosters** saved by hand are matched by name (the category page has no member numbers); two
   players of one name are told apart by the rating on the list. Read with the bookmark, a player is found by
   their MijnKNLTB profile or member number, or through a stored match they played (same day, partner and
-  opponents). The groups are read (one finished group page was seen; an upcoming one
-  and the bookmark's group run on the real site not yet), the knock-out draw is not.
+  opponents). The groups are read (checked on the real site for a tournament without dates yet, and
+  on the page of a finished one), the knock-out draw is not.
 - **The category run on MijnKNLTB** was built against the real pages (their markup was looked at in the
   browser, and four players' profiles were read the same way in 6 seconds) and tested end to end against a
   stand-in; a whole run of the finished bookmark on the real site has not been watched yet. On

@@ -375,9 +375,10 @@ def _draws(c: kit.Ctx, group: dict, rows: pd.DataFrame, roster: pd.DataFrame) ->
                     m = coming[0]
                     p = m["chance"]
                     when = pd.Timestamp(m["at"]) if m["at"] else None
-                    theme.metric("Next match", "not planned yet" if when is None else
+                    theme.metric("Next match", (f"Round {m['round']}" if m["round"] else "not planned yet") if when is None else
                                  f"{when:%d-%m %H:%M}" if "T" in m["at"] else f"{when:%d-%m}",
-                                 "against " + pair(teams[m["b"] if m["a"] == us else m["a"]]))
+                                 ("no date yet, " if when is None and m["round"] else "")
+                                 + "against " + pair(teams[m["b"] if m["a"] == us else m["a"]]))
                     theme.metric("Win chance in it", pct(None if p is None else p if m["a"] == us else 1 - p))
         if view["complete"]:
             theme.note("All matches of this group are played: the order is the final one.", "ok")
@@ -418,15 +419,18 @@ def _draws(c: kit.Ctx, group: dict, rows: pd.DataFrame, roster: pd.DataFrame) ->
             p = m["chance"]
             sets = " ".join(f"{y}-{x}" if flip else f"{x}-{y}" for x, y in m["sets"])
             at = m["at"] or ""
-            games.append({"day": pd.Timestamp(at[:10]) if at else pd.NaT, "time": at[11:] or None,
+            games.append({"day": pd.Timestamp(at[:10]) if at else pd.NaT, "time": at[11:] or None, "round": m["round"],
                           "team1": pair(teams[a]), "team2": pair(teams[b]),
                           "win_chance": None if p is None else 1 - p if flip else p,
                           "score": None if m["winner"] is None else
                           f"{'won' if m['winner'] == a else 'lost'} {sets}".strip()})
         ui.label("Matches, the chance and the result seen from the first team").classes("ph-muted text-sm")
-        t = kit.table(pd.DataFrame(games), ["day", "time", "team1", "team2", "win_chance", "score"],
-                  labels={"day": "Date", "time": "Time", "team1": "Team", "team2": "Against", "score": "Result"},
-                  formats={"day": "date", "time": None, "team1": None, "team2": None, "score": None}).mark("pool-matches")
+        # nothing planned yet: the round says more than two empty columns
+        when = ["day", "time"] if any(m["at"] for m in view["matches"]) or not any(m["round"] for m in view["matches"]) \
+            else ["round"]
+        t = kit.table(pd.DataFrame(games), [*when, "team1", "team2", "win_chance", "score"],
+                  labels={"day": "Date", "time": "Time", "round": "Round", "team1": "Team", "team2": "Against", "score": "Result"},
+                  formats={"day": "date", "time": None, "round": None, "team1": None, "team2": None, "score": None}).mark("pool-matches")
         for col in ("team1", "team2"):
             t.add_slot(f"body-cell-{col}", f'<q-td :props="props">{TWO_LINES}</q-td>')
         ui.label(f"Read on {pd.Timestamp(d['read_at']):%d-%m-%Y}. For newer results start the bookmark on the "
