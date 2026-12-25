@@ -9,9 +9,11 @@ from padel import db, importer, metrics, parser
 T = "00000029-0000-4000-8000-000000000000"          # the tournament of the made-up category page
 
 
-def draw_html(teams, matches=(), number=14, name="Groep C", tournament=T, standings=True, tag="html", others=()):
+def draw_html(teams, matches=(), number=14, name="Groep C", tournament=T, standings=True, tag="html", others=(),
+              menu=True):
     """The page of a group with MijnKNLTB's markup. teams: [[(player number, name), ...], ...]; matches:
-    (team, team, "di 24-11-2026 18:00" or "", sets, winner); a team None is a bye."""
+    (team, team, "di 24-11-2026 18:00" or "", sets, winner); a team None is a bye.
+    menu=False: the other groups are links and only the Favoriet button has the group's number."""
     link = lambda n, x: (f'<a class="nav-link" href="https://mijnknltb.toernooi.nl/tournament/{tournament}/Player/{n}">'      # noqa: E731
                          f'<span class="nav-link__value">{x}</span></a>')
     mlink = lambda n, x: f'<a class="nav-link" href="/sport/player.aspx?id={tournament}&amp;player={n}"><span class="nav-link__value">{x}</span></a>'      # noqa: E731
@@ -34,7 +36,10 @@ def draw_html(teams, matches=(), number=14, name="Groep C", tournament=T, standi
                        for i, t in enumerate(teams, 1)) + "</tbody></table>") if standings else ""
     options = "".join(f'<option value="/tournament/{tournament.upper()}/Draw/{n}"{" selected" if n == number else ""}>x</option>'
                       for n in sorted({number, *others}))
-    body = (f'<div class="page-subhead module"><h4 class="media__title">Padel HD5 - {name}</h4><select>{options}</select></div>'
+    top = f"<select>{options}</select>" if menu else (
+        "".join(f'<a href="/tournament/{tournament.upper()}/Draw/{n}" class="nav-link">x</a>' for n in others)
+        + f'<button class="media__favorite" data-uldata1="{tournament}" data-uldata2="{number}">Favoriet</button>')
+    body = (f'<div class="page-subhead module"><h4 class="media__title">Padel HD5 - {name}</h4>{top}</div>'
             f'<div class="module module--card">{table}</div><div class="module module--card">{blocks}</div>')
     if tag == "section":
         return f'<section class="padel-app-draw">{body}</section>'
@@ -55,6 +60,22 @@ def test_an_upcoming_group_has_its_teams_and_schedule_but_no_results(teams):
     # the bye is left out; no time yet is no time
     assert [(m.team1, m.team2, m.at, m.winner, m.sets) for m in d.matches] == [
         (2, 0, "2026-11-24T18:00", None, []), (1, 2, None, None, [])]
+
+
+def test_a_group_page_with_links_in_place_of_the_menu(teams):
+    # how a category with few groups looks before anything is planned: the byes count as played
+    matches = [(0, None, "", [], 1), (1, None, "", [], 1), (0, 1, "", [], None), (1, 2, "", [], None), (2, 0, "", [], None)]
+    [d] = parser.parse_draws(draw_html(teams[:3], matches, number=7, name="Groep A", others=(8, 9, 11), menu=False))
+    assert (d.key, d.name, d.category) == (f"{T}:7", "Groep A", "HD5")
+    assert [(m.team1, m.team2, m.at, m.winner) for m in d.matches] == [(0, 1, None, None), (1, 2, None, None), (2, 0, None, None)]
+
+
+def test_matches_without_a_time_keep_the_order_of_the_page(teams):
+    v = view(teams[:3], [(2, 1, "", [], None), (0, 2, "", [], None), (1, 0, "", [], None)], [6.0, 5.0, 7.0])
+    names = [t["players"][0]["name"] for t in v["teams"]]
+    played = [{names[m["a"]], names[m["b"]]} for m in v["matches"]]
+    first = [t[0][1] for t in teams[:3]]
+    assert played == [{first[2], first[1]}, {first[0], first[2]}, {first[1], first[0]}]
 
 
 def test_results_and_pages_that_are_no_group(teams, category_page):

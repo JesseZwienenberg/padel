@@ -2513,12 +2513,13 @@ def pool_view(draw: dict, players: dict[str, dict], chance) -> dict:
     -> (win chance of a, the same on form or None), each team a list of two such players.
     Returns {"teams": [{"players", "won", "lost", "first", "top2", "first_form"}, ...] best chance first,
     "matches": [{"a", "b" (places in teams), "at", "winner", "sets", "chance", "form"}, ...] every pair once, by
-    time, "complete"}. When all matches are played the order is the one on the page (MijnKNLTB's standings,
+    time (without one: in the order of the page, which is by round), "complete"}. When all matches are played the order is the one on the page (MijnKNLTB's standings,
     which also know the sets and games), with a chance of 1 or 0."""
     teams = [[players.get(p["key"]) or {"name": p["name"], "player_id": None, "rating": None} for p in t]
              for t in draw["teams"]]
     n = len(teams)
     listed = {(min(m["a"], m["b"]), max(m["a"], m["b"])): m for m in draw["matches"]}
+    on_page = {pair: k for k, pair in enumerate(listed)}
     matches, won, on_rating, on_form = [], {}, {}, {}
     for i, j in itertools.combinations(range(n), 2):
         m = listed.get((i, j), {"a": i, "b": j, "at": None, "winner": None, "sets": []})
@@ -2531,6 +2532,7 @@ def pool_view(draw: dict, players: dict[str, dict], chance) -> dict:
             p, f = chance(teams[i], teams[j])
         on_rating[(i, j)], on_form[(i, j)] = p, p if f is None else f
         matches.append({"a": i, "b": j, "at": m["at"], "winner": winner, "sets": sets, "chance": p, "form": f})
+    matches.sort(key=lambda m: (m["at"] is None, m["at"] or "", on_page.get((m["a"], m["b"]), len(on_page))))
     complete = len(won) == len(matches)
     if complete:
         first = form = [{"first": float(i == 0), "top2": float(i < 2)} for i in range(n)]
@@ -2548,7 +2550,7 @@ def pool_view(draw: dict, players: dict[str, dict], chance) -> dict:
         m["a"], m["b"] = place[m["a"]], place[m["b"]]
         m["winner"] = None if m["winner"] is None else place[m["winner"]]
     return {"teams": [out[i] for i in order], "complete": complete,
-            "matches": sorted(matches, key=lambda m: (m["at"] is None, m["at"] or "", m["a"], m["b"]))}
+            "matches": matches}
 
 
 def _side_matches(tables: dict[int, pd.DataFrame]) -> pd.DataFrame:
