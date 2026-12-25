@@ -767,3 +767,48 @@ async def test_tables_are_lists_on_a_phone(filled_db, user: User):
         await user.open(url)
         lists = [t for t in _tables(user) if ":grid" in t.props]
         assert lists and any(re.fullmatch(r"\d+ match(es)? · \d+-\d+ · \d+%", t.rows[0].get("_line", "")) for t in lists)
+
+
+def _emit(element, event: str, args) -> None:
+    """An event a cell or row sends from the browser."""
+    for listener in list(element._event_listeners.values()):
+        if listener.type == event:
+            listener.handler(type("E", (), {"args": args})())
+
+
+async def test_tap_a_match_opens_its_detail_and_saves_side_and_note(filled_db, user: User):
+    await user.open("/matches")
+    table = _tables(user)[0]
+    table.run_method = lambda *a, **k: None
+    row = table.rows[0]
+    with user:
+        _emit(table, "rowClick", [None, {"_mid": row["_mid"]}, None])
+    await user.should_see(marker="match-detail")
+    await user.should_see("How the change comes about")
+    await user.should_see("Official change")
+    await user.should_see("Before the match your team had an expected score of")
+    await user.should_see("My side and note")
+    next(iter(user.find(marker="match-side").elements)).set_value("R")
+    with db.session_scope(filled_db) as s:
+        a = s.get(db.MatchAnnotation, (row["_mid"], db.get_me_id(s)))
+        assert a.side == "R" and a.note is None and not a.exclude
+    ann = kit.ctx().annotations                                  # the kept data knows it, without a reload
+    assert ann.loc[ann["match_id"] == row["_mid"], "side"].iloc[0] == "R"
+    with pytest.raises(KeyError):
+        kit.set_annotation(row["_mid"], 1, exclude=True)         # that would change numbers
+
+
+async def test_match_detail_without_me_has_no_note(mixed_db, user: User):
+    """Someone else's match: the ratings and steps, but nothing of mine to fill in."""
+    c = kit.ctx()
+    raw = c.raw[~c.raw["walkover"]]
+    ids = raw[[f"{s}_id" for s in db.SLOTS]]
+    other = raw[~(ids == c.me_id).any(axis=1) & raw["t1p1_rating"].notna()].iloc[0]
+    await user.open(f"/matches?player={other['t1p1_id']}")
+    table = _tables(user)[0]
+    table.run_method = lambda *a, **k: None
+    with user:
+        _emit(table, "open", int(other["match_id"]))
+    await user.should_see(marker="match-detail")
+    await user.should_see("Before the match the team of")
+    await user.should_not_see("My side and note")

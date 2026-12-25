@@ -166,6 +166,25 @@ html, body {{ background:{BG}; color:var(--ph-ink);
 .ph-matchrow-extra {{ margin-top:3px; font-size:11.5px; color:var(--ph-muted); line-height:1.45; }}
 .ph-matchrow-extra > span:not(:last-child)::after {{ content:' ·'; }}
 .ph-matchrow-extra > span {{ margin-right:4px; }}
+.ph-tappable {{ cursor:pointer; }}
+@media (hover:hover) {{ .ph-tappable:hover {{ background:rgba(255,255,255,.04); }} }}
+/* match detail: the four players' ratings and the steps of the formula, as lines with a value at the end */
+.ph-dialog {{ width:min(680px, 94vw); max-width:none !important; padding:18px 20px 22px; }}
+.ph-ratings {{ display:grid; grid-template-columns:minmax(0,1fr) auto auto auto; gap:7px 16px; width:100%;
+  align-items:baseline; font-size:14px; }}
+.ph-ratings > .ph-head {{ font-size:11.5px; color:var(--ph-muted); text-align:right; }}
+.ph-ratings > .ph-num {{ text-align:right; font-size:13px; }}
+.ph-ratings > .ph-rule {{ grid-column:1 / -1; height:1px; background:var(--ph-line); }}
+.ph-steps {{ width:100%; }}
+.ph-step {{ display:flex; justify-content:space-between; align-items:baseline; gap:14px; padding:7px 0;
+  border-bottom:1px solid rgba(255,255,255,.06); font-size:14px; }}
+.ph-step:last-child {{ border-bottom:0; }}
+.ph-step-how {{ color:var(--ph-muted); font-size:12px; line-height:1.4; overflow-wrap:anywhere; }}
+.ph-step > .ph-num {{ white-space:nowrap; font-size:13.5px; }}
+.ph-margins tr.ph-played td {{ background:rgba(200,240,74,.10); }}
+.ph-margins td, .ph-margins th {{ padding:6px 8px; }}
+.ph-dialog .q-expansion-item__content {{ padding-left:10px; padding-right:10px; }}
+.ph-margins td:nth-child(2), .ph-margins th:nth-child(2) {{ text-align:left; }}
 /* controls that fold away on a phone (kit.phone_filters) */
 .ph-filters {{ display:flex; flex-direction:column; gap:16px; }}
 /* Compare: key stats side by side */
@@ -202,6 +221,8 @@ a.ph-link.ph-other:hover {{ color:{ACCENT}; border-bottom-color:{ACCENT}; }}
   .ph-table td {{ max-width:150px; padding:6px 8px; }} .ph-table th {{ padding:6px 8px; }}
   .ph-table td:first-child {{ max-width:130px; }}
   .ph-wide-only {{ display:none; }} .ph-phone-only {{ display:block; }}
+  .ph-margins td, .ph-margins td:first-child {{ font-size:12px; }} .ph-margins td, .ph-margins th {{ padding:6px 3px; }}
+  .ph-dialog {{ padding:16px 16px 20px; }}
   .ph-filters {{ display:none; }} .ph-filters.ph-open {{ display:flex; }}
   .ph-filter-toggle {{ display:inline-flex; padding:4px 14px; }} .ph-sortbar {{ display:flex; }}
   /* the leaderboard's name column: the whole name, on two lines when needed, instead of "Daan Dui…" */

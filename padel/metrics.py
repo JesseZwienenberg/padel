@@ -349,6 +349,102 @@ def sort_chronological(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+# ------------------------------------------------------------------ one match
+
+def match_owner(raw: pd.DataFrame, match_id: int, others) -> int | None:
+    """The player a row of a match table is about: the one of the four who is not in `others` (the
+    partner and the opponents in that row)."""
+    m = raw[raw["match_id"] == match_id]
+    left = {int(m[f"{s}_id"].iloc[0]) for s in ("t1p1", "t1p2", "t2p1", "t2p2")} - {int(o) for o in others} \
+        if len(m) else set()
+    return left.pop() if len(left) == 1 else None
+
+
+def match_detail(raw: pd.DataFrame, match_id: int, player_id: int, c: rating.GenderC = 0.0,
+                 formula_from: str | None = DEFAULT_FORMULA_FROM, win_k: float = rating.WIN_CHANCE_K) -> dict | None:
+    """Everything about one played match from `player_id`'s side, or None (not found, a walkover).
+
+    teams: ours (the player first) and theirs, each two {"player_id", "name", "before", "after", "gain"};
+    expected / win_chance / performance: the player's team's, None without the four ratings;
+    steps: how the rating change comes about, from the winners' side as the formula is written:
+    [{"label", "how", "value", "gain"}] (`gain` set instead of `value` for a rating change);
+    margins: `rating.whatif_grid` from our side, with `played` on the row of this match's margin;
+    formula: False for a season before the formula applies (then no change is worked out)."""
+    m = raw[raw["match_id"] == match_id]
+    if m.empty or bool(m["walkover"].iloc[0]):
+        return None
+    r = m.iloc[0].to_dict()
+    slot = next((s for t in _TEAM_SLOTS.values() for s in t if r[f"{s}_id"] == player_id), None)
+    if slot is None:
+        return None
+    team = 1 if slot.startswith("t1") else 2
+    ours = sorted(_TEAM_SLOTS[team], key=lambda s: s != slot)
+    theirs = list(_TEAM_SLOTS[3 - team])
+    won = r["winner"] == team
+    sets = [(a, b) if team == 1 else (b, a) for a, b in r["sets"]]
+    rc = _num(r.get("reported_change"))
+    gain = None if rc is None else (-rc if won else rc) + 0.0
+
+    def person(s: str, g: float | None) -> dict:
+        before = _num(r[f"{s}_rating"])
+        return {"player_id": int(r[f"{s}_id"]), "name": r[f"{s}_name"], "before": before, "gain": g,
+                "after": None if before is None or g is None else before - g}
+
+    out = {"match_id": int(match_id), "won": bool(won), "sets": " ".join(f"{a}-{b}" for a, b in sets),
+           "date": pd.Timestamp(r["date"]), "season": r["season"], "event": r["event_name"], "draw": r["draw"],
+           "round": r["round"], "location": r.get("location") or "", "duration_min": _num(r.get("duration_min")),
+           "teams": [[person(s, gain) for s in ours], [person(s, None if gain is None else -gain + 0.0) for s in theirs]],
+           "expected": None, "win_chance": None, "performance": None, "steps": [], "margins": [],
+           "formula": formula_applies(r["season"], formula_from), "check": False}
+    ratings = [[_num(r[f"{s}_rating"]) for s in side] for side in (ours, theirs)]
+    if None in ratings[0] or None in ratings[1]:
+        return out
+    genders = tuple([r[f"{s}_gender"] for s in side] for side in (ours, theirs))
+    p = rating.predict(*ratings, sets, genders=genders, c=c, winner="a" if won else "b",
+                       reported_winner_change=rc, retired=_flag(r.get("retired")))
+    out["expected"], out["win_chance"] = p.expected_a, rating.win_chance(p.avg_b - p.avg_a, win_k)
+
+    w, l = (0, 1) if won else (1, 0)
+    avgs = (p.avg_a, p.avg_b)
+    bonus = rating.gender_bonus(rating.women_counts(genders), c)
+
+    def average(i: int) -> str:
+        return " + ".join(f"{x:.4f}" for x in ratings[i]) + ", divided by 2" + (
+            f", + {bonus[i]:.4f} for more women" if bonus[i] else "")
+
+    steps = [
+        {"label": "Winners' average", "how": average(w), "value": f"{avgs[w]:.4f}"},
+        {"label": "Losers' average", "how": average(l), "value": f"{avgs[l]:.4f}"},
+        {"label": "Rating gap", "how": "losers' average − winners' average", "value": f"{p.d:+.4f}"},
+        {"label": "Expected score of the winners", "how": f"1 / (1 + e^(−{rating.K:g} × gap))",
+         "value": f"{p.expected_winner:.1%}"}]
+    if out["formula"]:
+        out["performance"] = p.perf_a
+        rated = [(a, b) if won else (b, a) for a, b in p.sets_used]
+        games = [rating.set_games(a, b) for a, b in rated]
+        how = f"50% + {p.v} / {rating.GAMES_SCALE:g}: {sum(g[0] for g in games)}-{sum(g[1] for g in games)} in games"
+        if any(rating.is_super_tiebreak(a, b) for a, b in rated):
+            how += " (the super tiebreak is one game)"
+        if p.retired:
+            how += ", rated as " + " ".join(f"{a}-{b}" for a, b in rated) + " after the retirement"
+        if p.v_unclamped < 0:
+            how += ". Fewer games than the losers counts as 0"
+        steps += [{"label": "Actual score of the winners", "how": how, "value": f"{0.5 + p.v / rating.GAMES_SCALE:.1%}"},
+                  {"label": "Change for the winners", "how": "half of (expected − actual)", "gain": -p.raw + 0.0}]
+        if p.raw > 0:
+            steps.append({"label": "After the rule", "how": "winners never get worse, losers never better",
+                          "gain": 0.0})
+        out["check"] = bool(gain is not None and rating.is_mismatch(gain, p.gain_a))
+        actual = max(-4, min(12, p.v_unclamped))
+        out["margins"] = [{**g, "played": g["margin"] == actual} for g in rating.whatif_grid(*ratings, genders, c)]
+    if rc is not None:
+        steps.append({"label": "Official change", "how": "for the winners; the losers get the opposite"
+                      + ("" if out["formula"] else f" (the formula applies from season {formula_from})")
+                      + (". It differs from the formula" if out["check"] else ""), "gain": -rc + 0.0})
+    out["steps"] = steps
+    return out
+
+
 # ------------------------------------------------------------------ simple summaries
 
 def record(df: pd.DataFrame) -> dict:

@@ -205,6 +205,21 @@ def set_my_player(player_id: int, added: bool) -> None:
     data["mine"] = frozenset(metrics.my_players(data["raw"], data["me_id"], added_now))
 
 
+def set_annotation(match_id: int, player_id: int, **fields) -> None:
+    """Save a match's side or note (`db.upsert_annotation`). No number depends on them, so like a star this
+    keeps the rest of the data (and the leaderboard rows) instead of `refresh()`; leaving a match out of
+    the analysis does change numbers and is not for here."""
+    if not set(fields) <= {"side", "note"}:
+        raise KeyError(", ".join(fields))
+    with db.session_scope() as s:
+        db.upsert_annotation(s, match_id, player_id, **fields)
+        s.flush()
+        annotations = db.load_annotations_df(s)
+    data = _cache.get(db.database_url())
+    if data is not None:
+        data["annotations"] = annotations
+
+
 def no_data(c: Ctx) -> bool:
     """Shows the 'import first' hint and returns True when the database is empty."""
     if not c.raw.empty:
@@ -870,7 +885,7 @@ def format_value(v, fmt: str | None) -> str:
 
 MATCH_LIST_BASE = ["date", "result", "sets", "partner", "opponents", "gain"]
 _MATCH_ITEM = """
-    <div class="ph-matchrow">
+    <div class="ph-matchrow ph-tappable" @click="$parent.$emit('open', props.row._mid)">
       <div class="ph-matchrow-top">
         <div><span class="ph-muted">{{ props.row._m.date }}</span>
           <span :class="props.row._m.result === 'W' ? 'ph-win' : 'ph-loss'" style="font-weight:600">{{ props.row._m.result }}</span>
@@ -889,10 +904,15 @@ _MATCH_ITEM = """
     </div>""" % {"base": str([*MATCH_LIST_BASE, "opp1", "opp2"])}
 
 
-def match_table(df: pd.DataFrame, columns: list[str], *, height: int | None = None) -> ui.table:
+def match_table(df: pd.DataFrame, columns: list[str], *, height: int | None = None,
+                on_annotate: Callable[[int, dict], None] | None = None) -> ui.table:
     """A table of matches that reads well on a phone too: there every match is a block of two or three
     lines: date, result, score and the rating change on top, partner and opponents below (names are
-    links), and the other chosen columns as small 'label value' pairs (see `_phone_list`)."""
+    links), and the other chosen columns as small 'label value' pairs (see `_phone_list`).
+
+    A tap on a match opens its detail (`pages/match_detail.py`), from the side of the player the row is
+    about. A side or note saved there is put in the row; `on_annotate(match_id, fields)` is for a caller
+    that keeps the frame."""
     if not set(MATCH_LIST_BASE) <= set(df.columns):
         return table(df, columns, height=height)
     spec, fmts, cols = _table_spec(df, columns, None, None)
@@ -908,9 +928,30 @@ def match_table(df: pd.DataFrame, columns: list[str], *, height: int | None = No
             "players": [{"name": r[n], "id": int(r[i]) if is_set(r.get(i)) else None, "who": who(r.get(i))}
                         for n, i in names] if split else [
                 {"name": r["partner"], "id": None, "who": ""}, {"name": r["opponents"], "id": None, "who": ""}]}
+        row["_mid"] = int(r["match_id"]) if is_set(r.get("match_id")) else None
     with _phone_list(spec, fmts, len(rows), _MATCH_ITEM, LIST_CAPS[1]) as made:
-        made["t"] = _plain_table(spec, rows, links, height)
-    return made["t"]
+        t = made["t"] = _plain_table(spec, rows, links, height)
+
+    def annotated(match_id: int, fields: dict) -> None:
+        for row in t.rows:
+            if row["_mid"] == match_id:
+                row.update({k: v for k, v in fields.items() if k in row})
+        t.update()
+        if on_annotate is not None:
+            on_annotate(match_id, fields)
+
+    def open_detail(match_id) -> None:
+        from padel.pages import match_detail       # here: the pages import this module
+        r = df[df["match_id"] == match_id].iloc[0]
+        owner = metrics.match_owner(ctx().raw, match_id, [r["partner_id"], r["opp1_id"], r["opp2_id"]])
+        if owner is not None:
+            match_detail.show(match_id, owner, on_annotate=annotated)
+
+    if {"match_id", "partner_id", "opp1_id", "opp2_id"} <= set(df.columns):
+        t.classes("ph-rows-open")
+        t.on("rowClick", lambda e: open_detail(e.args[1]["_mid"]), [[], ["_mid"], None])     # a table row
+        t.on("open", lambda e: open_detail(e.args))                                         # a list row
+    return t
 
 
 # A ranked table: the server sorts (so every row's rank is known, ties included) instead of Quasar.

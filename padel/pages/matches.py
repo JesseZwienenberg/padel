@@ -81,6 +81,11 @@ def _explorer(t: pd.DataFrame) -> None:
                 df = df[values <= f["hi"]]
         return df
 
+    def annotated(match_id: int, fields: dict) -> None:
+        """A side or note saved in the match detail: the filters look at this frame."""
+        for col, value in fields.items():
+            t[col] = t[col].astype(object).where(t["match_id"] != match_id, value)
+
     @ui.refreshable
     def result() -> None:
         df = filtered()
@@ -90,9 +95,9 @@ def _explorer(t: pd.DataFrame) -> None:
         rec = metrics.record(df)
         ui.label(f"{rec['matches']} matches · {rec['wins']}-{rec['losses']} · "
                  f"rating change {kit.change_text(rec['net_gain'])}. "
-                 "Pick a view to order them, or sort on any column.").classes("ph-muted text-sm").mark(
+                 "Pick a view to order them, or sort on any column. Tap a match for the details.").classes("ph-muted text-sm").mark(
             "explorer-summary")
-        kit.match_table(df, f["cols"].get(f["preset"]) or default_cols(), height=560)
+        kit.match_table(df, f["cols"].get(f["preset"]) or default_cols(), height=560, on_annotate=annotated)
 
     @ui.refreshable
     def column_picker() -> None:
