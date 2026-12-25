@@ -739,3 +739,31 @@ async def test_magnifying_glass_opens_a_players_dashboard(filled_db, user: User)
     search.set_value(other_id)
     await user.should_see(marker="player-name", retries=30)
     assert user.find(marker="player-name").elements.pop().text == other
+
+
+def _tables(user: User) -> list[ui.table]:
+    return [e for e in user.find(kind=ui.table).elements if "ph-table" in e.classes]
+
+
+async def test_tables_are_lists_on_a_phone(filled_db, user: User):
+    """One table, drawn as a list below the phone width: the rows carry what a list row shows, a long
+    list starts short with a "Show all" button, and it can be sorted without a header."""
+    await user.open("/matches")
+    table = _tables(user)[0]
+    assert "Screen.width" in table.props[":grid"] and "item" in table.slots
+    row = table.rows[0]["_m"]
+    assert row["result"] in "WL" and [p["id"] is not None for p in row["players"]] == [True] * 3
+    assert "ph-cap-50" in table.classes                          # 58 matches: the first 50 on a phone
+    user.find(marker="phone-show-all").click()
+    assert "ph-cap-50" not in table.classes
+    calls = []
+    table.run_method = lambda name, *args: calls.append((name, *args))
+    next(iter(user.find(marker="phone-sort").elements)).set_value("gain")
+    assert calls[-1][1]["sortBy"] == "gain" and calls[-1][1]["descending"] is False     # biggest improvement first
+    user.find(marker="phone-sort-turn").click()
+    assert calls[-1][1]["descending"] is True
+
+    for url in ("/partners", "/opponents", "/time"):
+        await user.open(url)
+        lists = [t for t in _tables(user) if ":grid" in t.props]
+        assert lists and any(re.fullmatch(r"\d+ match(es)? · \d+-\d+ · \d+%", t.rows[0].get("_line", "")) for t in lists)

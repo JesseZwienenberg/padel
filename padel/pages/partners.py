@@ -38,7 +38,7 @@ def _body(t) -> None:
 
     @ui.refreshable
     def per_partner() -> None:
-        kit.table(stats, FULL if state["all"] else SHORT, height=520)
+        kit.stat_table(stats, FULL if state["all"] else SHORT, height=520)
 
     def set_all(e) -> None:
         state["all"] = e.value
@@ -81,7 +81,7 @@ def _body(t) -> None:
                 edges = [float(x) for x in state["edges"].replace(";", ",").split(",") if x.strip()]
             except ValueError:
                 theme.note("Use numbers separated by commas, e.g. -0.5, 0, 0.5", "error")
-        kit.table(metrics.partner_strength_split(t, edges),
+        kit.stat_table(metrics.partner_strength_split(t, edges),
                   ["partner_bin", "matches", "wins", "losses", "win_pct", "net_gain", "avg_performance",
                    "avg_expected", "avg_game_diff"])
 

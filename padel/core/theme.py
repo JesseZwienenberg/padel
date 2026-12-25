@@ -148,15 +148,24 @@ html, body {{ background:{BG}; color:var(--ph-ink);
   color:var(--ph-muted); border:1px solid var(--ph-line); white-space:nowrap; text-indent:0;
   display:inline-block; vertical-align:1px; }}
 .ph-table td.ph-dim {{ color:var(--ph-muted); opacity:.6; font-style:italic; }}
-/* matches as two-line rows on a phone (kit.match_table); the table itself on wider screens */
+/* a table as a list on a phone (kit._phone_list): a block of two or three lines per row, with a sort picker
+   above it and a list that starts short (ph-cap-15 / ph-cap-50, taken off by "Show all") */
 .ph-phone-only {{ display:none; }}
-.ph-matchlist {{ border:1px solid var(--ph-line); border-radius:16px; overflow:hidden; }}
-.ph-matchrow {{ padding:9px 12px; border-bottom:1px solid rgba(255,255,255,.06); font-size:13.5px; }}
+.ph-table.q-table--grid {{ max-height:none !important; }}
+.ph-table.q-table--grid > .q-table__middle {{ display:none; }}
+.ph-table .q-table__grid-content {{ border:1px solid var(--ph-line); border-radius:16px; overflow:hidden; }}
+.ph-cap-15 .q-table__grid-content > :nth-child(n+16),
+.ph-cap-50 .q-table__grid-content > :nth-child(n+51) {{ display:none; }}
+.ph-sortbar {{ align-items:center; gap:6px; width:100%; }}
+.ph-matchrow {{ width:100%; padding:9px 12px; border-bottom:1px solid rgba(255,255,255,.06); font-size:13.5px; }}
+.ph-stat-title {{ font-weight:500; overflow-wrap:anywhere; }}
 .ph-matchrow:last-child {{ border-bottom:0; }}
 .ph-matchrow-top {{ display:flex; justify-content:space-between; align-items:baseline; gap:10px; }}
 .ph-matchrow-top > div:first-child {{ display:flex; gap:9px; align-items:baseline; min-width:0; }}
 .ph-matchrow-names {{ display:flex; flex-wrap:wrap; gap:0 5px; margin-top:3px; font-size:13px; line-height:1.5; }}
 .ph-matchrow-extra {{ margin-top:3px; font-size:11.5px; color:var(--ph-muted); line-height:1.45; }}
+.ph-matchrow-extra > span:not(:last-child)::after {{ content:' ·'; }}
+.ph-matchrow-extra > span {{ margin-right:4px; }}
 /* controls that fold away on a phone (kit.phone_filters) */
 .ph-filters {{ display:flex; flex-direction:column; gap:16px; }}
 /* Compare: key stats side by side */
@@ -194,7 +203,7 @@ a.ph-link.ph-other:hover {{ color:{ACCENT}; border-bottom-color:{ACCENT}; }}
   .ph-table td:first-child {{ max-width:130px; }}
   .ph-wide-only {{ display:none; }} .ph-phone-only {{ display:block; }}
   .ph-filters {{ display:none; }} .ph-filters.ph-open {{ display:flex; }}
-  .ph-filter-toggle {{ display:inline-flex; padding:4px 14px; }}
+  .ph-filter-toggle {{ display:inline-flex; padding:4px 14px; }} .ph-sortbar {{ display:flex; }}
   /* the leaderboard's name column: the whole name, on two lines when needed, instead of "Daan Dui…" */
   .ph-ranked td:first-child {{ max-width:46vw; min-width:132px; white-space:normal; overflow:visible;
     line-height:1.25; padding-left:34px; text-indent:-28px; }}

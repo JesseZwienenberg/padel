@@ -58,8 +58,8 @@ def _body(c: kit.Ctx, t) -> None:
             @ui.refreshable
             def players() -> None:
                 # for scouting: what they were rated when we last met, what they are now
-                kit.table(per_player[per_player["matches"] >= state["min"]],
-                          ["opponent"] + cols + ["rating_last_met", "rating_now", "change_since"], height=520)
+                kit.stat_table(per_player[per_player["matches"] >= state["min"]],
+                               ["opponent"] + cols + ["rating_last_met", "rating_now", "change_since"], height=520)
 
             def set_min(e) -> None:
                 state["min"] = e.args
@@ -73,7 +73,7 @@ def _body(c: kit.Ctx, t) -> None:
                         "change", set_min)
             players()
         with ui.tab_panel(tab2):
-            kit.table(pairs, ["pair"] + cols, height=520)
+            kit.stat_table(pairs, ["pair"] + cols, height=520)
         with ui.tab_panel(tab3):
             ui.label("Players beaten whose rating later dropped (improved), using their latest rating in any "
                      "match in the database. Importing more players' pages makes this more complete.").classes(
@@ -86,7 +86,7 @@ def _body(c: kit.Ctx, t) -> None:
                 if imp.empty:
                     theme.note("Nobody yet at this threshold.")
                 else:
-                    kit.table(imp, height=520)
+                    kit.stat_table(imp, list(imp.columns), lead="improvement", height=520)
 
             def set_thr(e) -> None:
                 thr["v"] = e.args

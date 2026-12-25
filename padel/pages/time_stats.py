@@ -47,18 +47,18 @@ def _body(t) -> None:
     span = metrics.month_range(months["month"].min(), months["month"].max())
     per_month = months.set_index("month")["net_gain"].reindex(span).fillna(0.0)
     kit.plot(kit.change_bar_chart([metrics.month_label(m) for m in span], per_month))
-    kit.table(months, ["month"] + COLS, height=420)
+    kit.stat_table(months, ["month"] + COLS, height=420)
 
     theme.heading("When matches were played")
     kit.plot(kit.calendar_heatmap(metrics.daily_counts(t)))
     wd = metrics.group_stats(t.assign(weekday=t["date"].dt.day_name()), "weekday")
     wd["_o"] = wd["weekday"].map(WEEKDAYS.index)
     with ui.expansion("By weekday").classes("w-full ph-card"):
-        kit.table(wd.sort_values("_o"), ["weekday", "matches", "wins", "losses", "win_pct", "net_gain"])
+        kit.stat_table(wd.sort_values("_o"), ["weekday", "matches", "wins", "losses", "win_pct", "net_gain"])
 
     theme.heading("By season")
-    kit.table(metrics.season_stats(t), ["season"] + COLS)
+    kit.stat_table(metrics.season_stats(t), ["season"] + COLS)
 
     theme.heading("By event")
     ev = metrics.group_stats(t, "event").sort_values("net_gain", ascending=False)
-    kit.table(ev, ["event", "matches", "wins", "losses", "net_gain", "avg_performance"], height=420)
+    kit.stat_table(ev, ["event", "matches", "wins", "losses", "net_gain", "avg_performance"], height=420)
