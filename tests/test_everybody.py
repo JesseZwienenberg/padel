@@ -1,4 +1,4 @@
-"""The views over all players: the pair leaderboard (N5)."""
+"""The views over all players: the pair leaderboard (N5) and the head-to-head matrix (N4)."""
 import copy
 
 import pandas as pd
@@ -73,6 +73,22 @@ def test_a_match_one_of_the_pair_left_out_does_not_count():
         assert df.set_index("pair_name").loc["Bibi / Cees", "matches"] == 2
 
 
+def test_head_to_head_matrix(table):
+    ids = [1, 2, 3, 4, 5]
+    m = metrics.head_to_head_matrix(table, ids)
+    assert m[(1, 3)] == (3, 1) and m[(3, 1)] == (1, 3)              # each side sees the other's losses as wins
+    assert all(m[(b, a)] == (l, w) for (a, b), (w, l) in m.items())
+    against, together = metrics.head_to_head(table[table["player_id"] == 1], 2)
+    assert m[(1, 2)] == (int(against["won"].sum()), int((~against["won"]).sum())) == (2, 0)
+    p = metrics.head_to_head_matrix(table, ids, together=True)
+    assert p[(1, 2)] == p[(2, 1)] == (2, 1) == (int(together["won"].sum()), int((~together["won"]).sum()))
+    assert (4, 5) not in p and (1, 4) not in p
+    # who is in it: the ones who met each other most, nobody without a meeting
+    assert metrics.matrix_players(table, {1, 2, 3, 4, 5}, 3) == [1, 2, 3]
+    assert metrics.matrix_players(table, {4, 5}, 8) == []
+    assert set(metrics.matrix_players(table, {1, 2, 4}, 8, together=True)) == {1, 2, 4}
+
+
 # ------------------------------------------------------------------ the pages
 
 @pytest.fixture()
@@ -112,3 +128,23 @@ async def test_pairs_view(two_pages, user: User):
     await user.should_see(marker="pairs-summary")
     await user.open("/leaderboard?sort=win_pct")                        # a link that sorts players shows players
     await user.should_see(marker="min-matches")
+
+
+async def test_matrix_view_opens_the_matches(two_pages, user: User):
+    await user.open("/leaderboard?view=matrix")
+    await user.should_see("who played against each other most")
+    grid = next(iter(user.find(marker="matrix-table").elements))
+    me = kit.ctx().me_id
+    row = next(r for r in grid.rows if r["_id"] == me)
+    assert row["_me"] and row[f"p{me}"] == ""
+    other = next(b for b in (r["_id"] for r in grid.rows) if "-" in row[f"p{b}"])
+    with user:
+        for listener in list(grid._event_listeners.values()):
+            if listener.type == "meet":
+                listener.handler(type("E", (), {"args": [me, other]})())
+    await user.should_see(marker="matrix-matches")
+    against, _ = metrics.head_to_head(kit.ctx().table(me), other)
+    assert row[f"p{other}"] == metrics.wl(against)
+    await user.should_see(f"{metrics.wl(against)} · rating change")
+    _set(user, "matrix-kind", "together")
+    await user.should_see("who played with each other most")

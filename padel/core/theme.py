@@ -185,6 +185,12 @@ html, body {{ background:{BG}; color:var(--ph-ink);
 .ph-margins td, .ph-margins th {{ padding:6px 8px; }}
 .ph-dialog .q-expansion-item__content {{ padding-left:10px; padding-right:10px; }}
 .ph-margins td:nth-child(2), .ph-margins th:nth-child(2) {{ text-align:left; }}
+/* head-to-head matrix: a narrow column per player, tinted by who leads */
+.ph-matrix td {{ font-family:'IBM Plex Mono',monospace; font-size:12.5px; padding:5px 7px; }}
+.ph-matrix td:first-child {{ font-family:inherit; font-size:13.5px; }}
+.ph-matrix th {{ padding:4px 7px; }}
+.ph-matrix td.ph-win {{ background:rgba(74,222,128,.09); }} .ph-matrix td.ph-loss {{ background:rgba(251,113,133,.09); }}
+.ph-matrix td.ph-self {{ background:rgba(255,255,255,.05); }} .ph-matrix td.ph-none {{ color:var(--ph-muted); opacity:.5; }}
 /* controls that fold away on a phone (kit.phone_filters) */
 .ph-filters {{ display:flex; flex-direction:column; gap:16px; }}
 /* Compare: key stats side by side */

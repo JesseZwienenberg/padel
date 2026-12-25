@@ -1,5 +1,5 @@
-"""Leaderboard: every player in the database, sortable on any stat, with cutoffs on matches and rating, and
-as a second view the pairs (`pair_board`)."""
+"""Leaderboard: every player in the database, sortable on any stat, with cutoffs on matches and rating. Two
+more views on the same page: the pairs (`pair_board`) and who beat whom (`matrix`)."""
 from __future__ import annotations
 
 from nicegui import run, ui
@@ -7,13 +7,13 @@ from nicegui import run, ui
 from padel import metrics
 from padel import ui as kit
 from padel.core import theme
-from padel.pages import pair_board
+from padel.pages import matrix, pair_board
 
-VIEWS = {"players": "Players", "pairs": "Pairs"}
+VIEWS = {"players": "Players", "pairs": "Pairs", "matrix": "Head-to-head"}
 CAPTIONS = {
     "players": "Your players, or with the switch off everyone in the database. Tap a column header to sort; the "
                "small number before a name is the rank on that column.",
-    "pairs": pair_board.CAPTION}
+    "pairs": pair_board.CAPTION, "matrix": matrix.CAPTION}
 
 
 def render() -> None:
@@ -32,7 +32,7 @@ def render() -> None:
         @ui.refreshable
         def view() -> None:
             ui.label(CAPTIONS[state["view"]]).classes("ph-muted text-sm")
-            {"players": _leaderboard, "pairs": pair_board.section}[state["view"]](kit.ctx())
+            {"players": _leaderboard, "pairs": pair_board.section, "matrix": matrix.section}[state["view"]](kit.ctx())
 
         def choose(e) -> None:
             state["view"] = e.value

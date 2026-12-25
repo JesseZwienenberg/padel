@@ -1642,6 +1642,33 @@ def pair_leaderboard(t: pd.DataFrame, names: dict[int, str], min_matches: int = 
     return out[cols].sort_values(["team_perf_rating", "matches"], ascending=[True, False]).reset_index(drop=True)
 
 
+MATRIX_SIZES = (8, 12, 16, 24)
+
+
+def matrix_players(t: pd.DataFrame, candidates: set[int], n: int, together: bool = False) -> list[int]:
+    """The `n` of `candidates` who met each other most (as opponents, or as partners), for the matrix:
+    a player who met none of the others has nothing to show in it."""
+    d = t[t["player_id"].isin(candidates)]
+    others = ["partner_id"] if together else ["opp1_id", "opp2_id"]
+    met = sum(d[col].isin(candidates).to_numpy().astype(int) for col in others) if len(d) else np.array([], int)
+    count = pd.Series(met, index=d["player_id"].to_numpy()).groupby(level=0).sum()
+    count = count[count > 0]
+    order = sorted(count.index, key=lambda p: (-count[p], p))
+    return [int(p) for p in order[:n]]
+
+
+def head_to_head_matrix(t: pd.DataFrame, ids: list[int], together: bool = False) -> dict[tuple[int, int], tuple[int, int]]:
+    """{(a, b): (wins, losses) of a} in the matches of a against b, or with b as partner (`together`)."""
+    d, want = t[t["player_id"].isin(ids)], set(ids)
+    out: dict[tuple[int, int], tuple[int, int]] = {}
+    for col in (["partner_id"] if together else ["opp1_id", "opp2_id"]):
+        for a, b, won in zip(d["player_id"], d[col], d["won"]):
+            if b in want:
+                w, l = out.get((int(a), int(b)), (0, 0))
+                out[(int(a), int(b))] = (w + 1, l) if won else (w, l + 1)
+    return out
+
+
 # ------------------------------------------------------------------ groups and scouting
 
 def match_names(text: str, labels: dict[int, str]) -> tuple[list[int], list[str]]:
