@@ -12,7 +12,7 @@ from padel import db
 from padel import ui as kit
 from padel.core import asyncio_quiet, config, theme
 from padel.pages import (annotations, compare, dashboard, data_checks, import_data, leaderboard,
-                         matches, opponents, partners, records, scouting, settings, stats, time_stats, whatif)
+                         matches, opponents, partners, player, records, scouting, settings, stats, time_stats, whatif)
 
 # URL -> page module. Keep in step with theme.NAV.
 ROUTES = {
@@ -22,6 +22,8 @@ ROUTES = {
     "/annotations": annotations, "/import": import_data, "/checks": data_checks,
     "/settings": settings,
 }
+# Pages that are only reached from another page, so not in the menu.
+DETAIL_ROUTES = {"/player": player}
 
 
 def _register(path: str, module) -> None:
@@ -34,7 +36,7 @@ def _register(path: str, module) -> None:
             await result
 
 
-for _path, _module in ROUTES.items():
+for _path, _module in {**ROUTES, **DETAIL_ROUTES}.items():
     _register(_path, _module)
 
 

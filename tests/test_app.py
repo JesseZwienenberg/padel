@@ -725,8 +725,8 @@ async def test_dashboard_links_to_the_match_history(filled_db, user: User):
     assert link.props["href"] == metrics.HISTORY_PAGE_URL.format(id="003FAKE0000000XYZ")
 
 
-async def test_magnifying_glass_opens_a_players_dashboard(filled_db, user: User):
-    """On every page: search a player in the top bar and land on their dashboard."""
+async def test_magnifying_glass_opens_a_players_profile(filled_db, user: User):
+    """On every page: search a player in the top bar and land on their profile."""
     with db.session_scope(filled_db) as s:
         me = db.get_me_id(s)
     c = kit.ctx()
@@ -737,8 +737,8 @@ async def test_magnifying_glass_opens_a_players_dashboard(filled_db, user: User)
     search = user.find(marker="player-search").elements.pop()
     assert other in search.options.values()
     search.set_value(other_id)
-    await user.should_see(marker="player-name", retries=30)
-    assert user.find(marker="player-name").elements.pop().text == other
+    await user.should_see(marker="as-perspective", retries=30)
+    await user.should_see(other)
 
 
 def _tables(user: User) -> list[ui.table]:
@@ -812,3 +812,38 @@ async def test_match_detail_without_me_has_no_note(mixed_db, user: User):
     await user.should_see(marker="match-detail")
     await user.should_see("Before the match the team of")
     await user.should_not_see("My side and note")
+
+
+async def test_player_profile(mixed_db, user: User):
+    """N2: a name opens the player's own page, which leaves alone whose matches the other pages show."""
+    c = kit.ctx()
+    mine = c.table(c.me_id)
+    partner = int(mine["partner_id"].mode().iloc[0])
+    against, together = metrics.head_to_head(mine, partner)
+    await user.open("/matches")
+    assert "/player?id=" in _tables(user)[0].slots["body-cell-partner"].template
+    await user.open(f"/player?id={partner}")
+    await user.should_see(c.name(partner))
+    await user.should_see("Current rating")
+    await user.should_see("With and against me")
+    await user.should_see(metrics.wl(together))
+    await user.should_see("Partners")
+    await user.should_see("only their matches with or against imported players")
+    await user.should_see(marker="my-player-star")
+    await user.should_see(marker="as-perspective")
+    await user.open("/")
+    assert next(iter(user.find(marker="player-name").elements)).text == c.name(c.me_id)     # still me
+
+    stranger = next(p for p in c.player_labels() if p not in c.mine)
+    await user.open(f"/player?id={stranger}")
+    await user.should_see(marker="no-head-to-head")
+    await user.open("/player")                                  # without an id: me, and nothing about me v me
+    await user.should_see(c.name(c.me_id))
+    await user.should_not_see("With and against me")
+    await user.open("/player?id=999999")
+    await user.should_see("no matches in the database")
+
+
+async def test_player_profile_without_data(empty_db, user: User):
+    await user.open("/player")
+    await user.should_see("No matches yet")

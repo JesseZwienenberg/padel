@@ -282,7 +282,7 @@ def query_ids(name: str) -> list[int]:
 
 def apply_query() -> None:
     """`?player=12` on any page chooses whose matches are shown (and remembers it, like the picker).
-    This is what a player's name in a table links to."""
+    The profile page has a button that does this."""
     ids = query_ids("player")
     if ids:
         app.storage.user["perspective_id"] = ids[0]
@@ -301,8 +301,13 @@ def player_url(player_id, page: str = "/") -> str:
     return f"{page}?player={int(player_id)}"
 
 
+def profile_url(player_id) -> str:
+    """The player's own page. Every name links there: it leaves alone whose matches the other pages show."""
+    return f"/player?id={int(player_id)}"
+
+
 async def open_player_search() -> None:
-    """The magnifying glass in the top bar: type part of a name, pick the player, and their dashboard
+    """The magnifying glass in the top bar: type part of a name, pick the player, and their profile
     opens. My players first, then the others (greyed), each most matches first (`Ctx.player_labels`)."""
     labels = ctx().player_labels()
     if not labels:
@@ -316,7 +321,7 @@ async def open_player_search() -> None:
     pid = await dialog
     dialog.delete()
     if pid is not None:
-        ui.navigate.to(player_url(pid))
+        ui.navigate.to(profile_url(pid))
 
 
 theme.player_search = open_player_search
@@ -653,21 +658,21 @@ def _table_spec(df: pd.DataFrame, columns: list[str] | None, formats: dict | Non
 
 
 # A column with a player's name -> the column of `df` with that player's id. When the id column is in
-# the frame, the name is a link to that player (the Dashboard with ?player=id). "opponents" holds two
+# the frame, the name is a link to that player's profile (/player?id=). "opponents" holds two
 # names and links each of them.
 PLAYER_LINKS = {"partner": "partner_id", "opponent": "opp_id", "opp1": "opp1_id", "opp2": "opp2_id",
                 "player": "player_id"}
 _LINK_CELL = """
     <q-td :props="props">
       <a v-if="props.row['_id_%(col)s'] != null" :class="['ph-link', props.row['_who_%(col)s']]"
-         :href="'/?player=' + props.row['_id_%(col)s']" @click.stop>{{ props.value }}</a>
+         :href="'/player?id=' + props.row['_id_%(col)s']" @click.stop>{{ props.value }}</a>
       <template v-else>{{ props.value }}</template>
     </q-td>"""
 _OPPONENTS_CELL = """
     <q-td :props="props">
       <template v-if="props.row._id_opp1 != null && props.row._id_opp2 != null">
-        <a :class="['ph-link', props.row._who_opp1]" :href="'/?player=' + props.row._id_opp1" @click.stop>{{ props.row._n_opp1 }}</a> /
-        <a :class="['ph-link', props.row._who_opp2]" :href="'/?player=' + props.row._id_opp2" @click.stop>{{ props.row._n_opp2 }}</a>
+        <a :class="['ph-link', props.row._who_opp1]" :href="'/player?id=' + props.row._id_opp1" @click.stop>{{ props.row._n_opp1 }}</a> /
+        <a :class="['ph-link', props.row._who_opp2]" :href="'/player?id=' + props.row._id_opp2" @click.stop>{{ props.row._n_opp2 }}</a>
       </template>
       <template v-else>{{ props.value }}</template>
     </q-td>"""
@@ -821,7 +826,7 @@ _STAT_ITEM = """
       <div class="ph-matchrow-top">
         <div class="ph-stat-title">
           <a v-if="props.row['_id_' + props.cols[0].name] != null" :class="['ph-link', props.row['_who_' + props.cols[0].name]]"
-             :href="'/?player=' + props.row['_id_' + props.cols[0].name]" @click.stop>{{ props.cols[0].value }}</a>
+             :href="'/player?id=' + props.row['_id_' + props.cols[0].name]" @click.stop>{{ props.cols[0].value }}</a>
           <template v-else>{{ props.cols[0].value }}</template>
         </div>
         <template v-for="c in props.cols" :key="c.name"><span v-if="c.name === '%(lead)s'"
@@ -895,7 +900,7 @@ _MATCH_ITEM = """
       <div class="ph-matchrow-names"><span class="ph-muted">with</span>
         <template v-for="(p, i) in props.row._m.players" :key="i">
           <span v-if="i" class="ph-muted">{{ i === 1 ? 'vs' : '/' }}</span>
-          <a v-if="p.id != null" :class="['ph-link', p.who]" :href="'/?player=' + p.id" @click.stop>{{ p.name }}</a>
+          <a v-if="p.id != null" :class="['ph-link', p.who]" :href="'/player?id=' + p.id" @click.stop>{{ p.name }}</a>
           <span v-else>{{ p.name }}</span>
         </template>
       </div>
@@ -1036,7 +1041,7 @@ def ranked_table(df: pd.DataFrame, columns: list[str], *, sort: str, ascending: 
     t.add_slot(f"body-cell-{cols[0]}", """
         <q-td :props="props">
           <span class="ph-rank">{{ props.row._rank ?? '' }}</span><a v-if="props.row._id != null"
-            :class="['ph-link', props.row._who]" :href="'/?player=' + props.row._id">{{ props.value }}</a><template v-else>{{ props.value }}</template>
+            :class="['ph-link', props.row._who]" :href="'/player?id=' + props.row._id">{{ props.value }}</a><template v-else>{{ props.value }}</template>
           <span v-if="props.row._note" class="ph-rownote">{{ props.row._note }}</span>
           <q-icon v-if="props.row._pin" name="push_pin" size="14px" class="q-ml-xs ph-pin-icon"/>
           <q-btn v-if="props.row._star === 'on' || props.row._star === 'off'" flat round dense size="sm"

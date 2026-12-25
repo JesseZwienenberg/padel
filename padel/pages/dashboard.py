@@ -32,7 +32,7 @@ def _body(c: kit.Ctx, pid: int, t) -> None:
         with ui.row().classes("items-center gap-2 no-wrap"):
             ui.label(player["name"]).classes("ph-display text-2xl " + kit.who(pid)).mark("player-name")
             if c.me_id is not None and pid != c.me_id:
-                _star(c, pid)
+                star(c, pid)
         # all their matches on the KNLTB site (you open it; the app never contacts it). Unknown profile: no link
         url = metrics.rating_page_url(player.get("profile_id"), c.me_id is not None and pid == c.me_id)
         if url:
@@ -47,6 +47,13 @@ def _body(c: kit.Ctx, pid: int, t) -> None:
                       on_click=lambda: ui.navigate.to(kit.player_url(c.me_id))).props(
                 "flat rounded dense no-caps").mark("back-to-me")
 
+    standing(c, player, t)
+    rating_over_time(c, t)
+    latest_matches(t)
+
+
+def standing(c: kit.Ctx, player, t) -> None:
+    """The row of tiles: the rating, the level, the record and the form of `player` (a row of c.players)."""
     last_after = t["rating_after"].dropna().iloc[-1] if t["rating_after"].notna().any() else None
     header = player["current_rating"] if kit.is_set(player["current_rating"]) else None
     # the header's rating, unless a newer match arrived through someone else's page
@@ -89,6 +96,9 @@ def _body(c: kit.Ctx, pid: int, t) -> None:
                  "There are probably newer matches in a season that is not imported yet.").classes(
             "ph-muted text-sm")
 
+
+def rating_over_time(c: kit.Ctx, t) -> None:
+    bounds = metrics.level_bounds(metrics.estimate_level_boundaries(c.players), c.boundaries)
     theme.heading("Rating after each match")
     axis = kit.load_prefs("dashboard", {"by_match": False})
 
@@ -105,14 +115,16 @@ def _body(c: kit.Ctx, pid: int, t) -> None:
               on_change=set_axis).props("unelevated rounded no-caps dense").mark("chart-axis")
     chart()
 
+
+def latest_matches(t, url: str = "/matches") -> None:
     theme.heading("Latest matches")
     kit.match_table(t.pipe(metrics.newest_first).head(10),
               ["date", "result", "sets", "partner", "opponents", "expected", "gain", "rating_after",
                "team_perf_rating"])
-    ui.link("All matches in the explorer", "/matches").classes("ph-link text-sm")
+    ui.link("All matches in the explorer", url).classes("ph-link text-sm")
 
 
-def _star(c, pid: int) -> None:
+def star(c, pid: int) -> None:
     """In my players or not (`Ctx.mine`). Someone I played with is in it anyway: a filled star. Anyone else
     gets an outline star to add them, filled once added (tap again to remove)."""
     if pid in c.mine and pid not in c.added:

@@ -57,7 +57,7 @@ def _ratings(d: dict) -> None:
                 ui.element("div").classes("ph-rule")
             for p in team:
                 with ui.element("div").style("overflow-wrap:anywhere"):
-                    ui.link(p["name"], kit.player_url(p["player_id"])).classes("ph-link " + kit.who(p["player_id"]))
+                    ui.link(p["name"], kit.profile_url(p["player_id"])).classes("ph-link " + kit.who(p["player_id"]))
                 ui.label(kit.format_value(p["before"], "f4")).classes("ph-num")
                 ui.label(kit.format_value(p["after"], "f4")).classes("ph-num")
                 _change(p["gain"])
