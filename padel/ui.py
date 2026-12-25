@@ -449,6 +449,7 @@ COLUMNS: dict[str, tuple[str, str | None, str | None]] = {
     "beaten_on": ("Beaten on", "date", None), "last_seen": ("Last seen", "date", None),
     "match_no": ("#", "int", None),
     "season": ("Season", None, None), "event": ("Event", None, None), "draw": ("Draw", None, None),
+    "club": ("Club", None, None),
     "round": ("Round", None, None), "event_type": ("Type", None, None), "location": ("Location", None, None),
     "partner": ("Partner", None, None), "opponents": ("Opponents", None, None),
     "opponent": ("Opponent", None, None), "pair": ("Opponent pair", None, None),

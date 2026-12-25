@@ -44,7 +44,8 @@ def _body(c: kit.Ctx, pid: int, t) -> None:
                          f"{metrics.LEADERBOARD_MIN_MATCHES} or more matches. See them on the").classes(
                     "ph-muted text-sm")
                 ui.link("leaderboard", "/leaderboard").classes("ph-link text-sm")
-    items = metrics.stats(t, c.table(pid))
+    minutes = metrics.match_minutes(c.raw, t)
+    items = metrics.stats(t, c.table(pid), minutes)
     even = rating.win_chance(metrics.EVEN_GAP, c.win_k)
     captions = {
         "By rating gap": f"Win % by how strong the opponents were. About even is a gap of up to {metrics.EVEN_GAP:g}, "
@@ -53,8 +54,12 @@ def _body(c: kit.Ctx, pid: int, t) -> None:
                          "expected.",
         "By situation": "Three comparisons, two tiles each. 'Perf.' as above.",
         "By round": "Tournament matches by the round the KNLTB page gives, and the leagues.",
-        "By category": "As the name of the draw says."}
+        "By category": "As the name of the draw says.",
+        "By match length": f"{int(minutes.notna().sum())} of {len(t)} matches have a length. Only the old MijnKNLTB "
+                           "page gave one, for tournaments; profiel.knltb.nl does not."}
     for section in dict.fromkeys(i["section"] for i in items):
+        if section == "Rating changes":         # after the splits: they are one of them, in a table
+            _clubs(t)
         theme.heading(section, captions.get(section))
         with theme.grid():
             for i in items:
@@ -66,3 +71,12 @@ def _body(c: kit.Ctx, pid: int, t) -> None:
                         detail = f"{detail} · {place}" if detail else place
                     theme.metric(i["stat"], i["value"], detail, help=i["help"] or HELP.get(i["stat"]),
                                  value_tone=i["tone"], tone=i["detail_tone"])
+
+
+def _clubs(t) -> None:
+    clubs = metrics.club_stats(t)
+    if clubs.empty:
+        return
+    theme.heading("By club", f"{int(clubs['matches'].sum())} of {len(t)} matches have a club on the KNLTB page. "
+                             "A club written in two ways counts once.")
+    kit.stat_table(clubs, ["club", "matches", "wins", "losses", "win_pct", "net_gain", "avg_performance"], height=420)

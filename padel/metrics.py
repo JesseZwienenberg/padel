@@ -496,6 +496,39 @@ def match_class(draw: str | None) -> str:
     return re.sub(r"^\s*padel\s+|\s+-\s+groep\b.*$", "", draw or "", flags=re.I).strip()
 
 
+_COURT = re.compile(r"\s*,\s*(?:padel\s*)?(?:baan|court|veld|center|centre)\b.*$", re.I)
+_NO_CLUB = re.compile(r"^(?:padel|tennis|(?:padel\s*)?(?:baan|court|veld)\b.*)?$", re.I)
+
+
+def match_club(location: str | None) -> str | None:
+    """The club of a location: "Padelhal Zuid" for "Padelhal Zuid - Baan 1" (old page) and "Padelhal Zuid,
+    Baan 1" (match history page). None when only a court is given, or nothing."""
+    club = _COURT.sub("", (location or "").split(" - ")[0]).strip(" ,")
+    return None if _NO_CLUB.match(club) else club
+
+
+def club_names(locations: pd.Series) -> pd.Series:
+    """`match_club` of every location, with one spelling per club: tournaments write the same club with other
+    dots, commas and capitals ("A.B. van Eik", "AB van Eik"); the most used spelling wins."""
+    clubs = locations.map(match_club)
+    key = clubs.map(lambda c: re.sub(r"[\W_]+", "", c).casefold() if isinstance(c, str) else None)
+    known = clubs.notna()
+    best = clubs[known].groupby(key[known]).agg(lambda s: s.value_counts().index[0])
+    return key.map(best).where(known, None)
+
+
+LENGTH_RANGE = (15, 240)        # minutes; outside it the clock was started or stopped at a wrong moment
+LENGTH_SPLITS = [("Under an hour", 0, 60), ("60 to 90 minutes", 60, 90), ("90 minutes or more", 90, 10_000)]
+
+
+def match_minutes(raw: pd.DataFrame, df: pd.DataFrame) -> pd.Series:
+    """The length in minutes of the matches of a match table, NaN when the page gave none (league matches, and
+    everything from the new match history page) or gave a length nobody played."""
+    known = pd.to_numeric(raw.set_index("match_id")["duration_min"], errors="coerce") if len(raw) else pd.Series(dtype=float)
+    minutes = df["match_id"].map(known).astype(float)
+    return minutes.where(minutes.between(*LENGTH_RANGE))
+
+
 # ------------------------------------------------------------------ simple summaries
 
 def record(df: pd.DataFrame) -> dict:
@@ -961,11 +994,18 @@ def consistency(df: pd.DataFrame) -> float | None:
     return float((x - x.median()).abs().median()) if len(x) >= CONSISTENCY_MIN_MATCHES else None
 
 
-def stats(df: pd.DataFrame, history: pd.DataFrame | None = None) -> list[dict]:
+def club_stats(df: pd.DataFrame) -> pd.DataFrame:
+    """`group_stats` per club, most matches first, without the matches whose club is not known."""
+    d = df.assign(club=club_names(df["location"]))
+    return group_stats(d[d["club"].notna()], "club").sort_values(
+        ["matches", "net_gain"], ascending=[False, False]).reset_index(drop=True)
+
+
+def stats(df: pd.DataFrame, history: pd.DataFrame | None = None, minutes: pd.Series | None = None) -> list[dict]:
     """The Stats page as [{section, stat, value, detail, help, tone, detail_tone}] from one player's
     table (any seasons). Ratings are at the start of each match and team averages are without the
     gender bonus; tone / detail_tone is 'win' / 'loss' to colour the value / the detail. `history`: the
-    same player's table over all seasons, for "faced before"."""
+    same player's table over all seasons, for "faced before". `minutes`: `match_minutes` of `df`."""
     out: list[dict] = []
     if df.empty:
         return out
@@ -1126,6 +1166,15 @@ def stats(df: pd.DataFrame, history: pd.DataFrame | None = None) -> list[dict]:
         if (category == name).any():
             add_split(name, category == name, help="Open categories, and leagues whose page names no category."
                       if name == CATEGORY_NAMES[None] else None)
+
+    if minutes is not None and minutes.notna().any():
+        section = "By match length"
+        known = minutes.dropna()
+        for label, low, high in LENGTH_SPLITS:
+            add_split(label, (minutes >= low) & (minutes < high))
+        add("Typical match", f"{known.median():.0f} min", f"half of {len(known)} matches took longer")
+        longest = df.loc[known.idxmax()]
+        add("Longest match", f"{known.max():.0f} min", match_line(longest))
 
     section = "Rating changes"
     g = df["gain"].dropna()
