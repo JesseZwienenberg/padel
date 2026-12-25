@@ -148,15 +148,57 @@ html, body {{ background:{BG}; color:var(--ph-ink);
   color:var(--ph-muted); border:1px solid var(--ph-line); white-space:nowrap; text-indent:0;
   display:inline-block; vertical-align:1px; }}
 .ph-table td.ph-dim {{ color:var(--ph-muted); opacity:.6; font-style:italic; }}
-/* matches as two-line rows on a phone (kit.match_table); the table itself on wider screens */
+/* a table as a list on a phone (kit._phone_list): a block of two or three lines per row, with a sort picker
+   above it and a list that starts short (ph-cap-15 / ph-cap-50, taken off by "Show all") */
 .ph-phone-only {{ display:none; }}
-.ph-matchlist {{ border:1px solid var(--ph-line); border-radius:16px; overflow:hidden; }}
-.ph-matchrow {{ padding:9px 12px; border-bottom:1px solid rgba(255,255,255,.06); font-size:13.5px; }}
+.ph-table.q-table--grid {{ max-height:none !important; }}
+.ph-table.q-table--grid > .q-table__middle {{ display:none; }}
+.ph-table .q-table__grid-content {{ border:1px solid var(--ph-line); border-radius:16px; overflow:hidden; }}
+.ph-cap-15 .q-table__grid-content > :nth-child(n+16),
+.ph-cap-50 .q-table__grid-content > :nth-child(n+51) {{ display:none; }}
+.ph-sortbar {{ align-items:center; gap:6px; width:100%; }}
+.ph-matchrow {{ width:100%; padding:9px 12px; border-bottom:1px solid rgba(255,255,255,.06); font-size:13.5px; }}
+.ph-stat-title {{ font-weight:500; overflow-wrap:anywhere; }}
 .ph-matchrow:last-child {{ border-bottom:0; }}
 .ph-matchrow-top {{ display:flex; justify-content:space-between; align-items:baseline; gap:10px; }}
 .ph-matchrow-top > div:first-child {{ display:flex; gap:9px; align-items:baseline; min-width:0; }}
 .ph-matchrow-names {{ display:flex; flex-wrap:wrap; gap:0 5px; margin-top:3px; font-size:13px; line-height:1.5; }}
 .ph-matchrow-extra {{ margin-top:3px; font-size:11.5px; color:var(--ph-muted); line-height:1.45; }}
+.ph-matchrow-extra > span:not(:last-child)::after {{ content:' ·'; }}
+.ph-matchrow-extra > span {{ margin-right:4px; }}
+.ph-tappable {{ cursor:pointer; }}
+@media (hover:hover) {{ .ph-tappable:hover {{ background:rgba(255,255,255,.04); }} }}
+/* match detail: the four players' ratings and the steps of the formula, as lines with a value at the end */
+.ph-dialog {{ width:min(680px, 94vw); max-width:none !important; padding:18px 20px 22px; }}
+.ph-ratings {{ display:grid; grid-template-columns:minmax(0,1fr) auto auto auto; gap:7px 16px; width:100%;
+  align-items:baseline; font-size:14px; }}
+.ph-ratings > .ph-head {{ font-size:11.5px; color:var(--ph-muted); text-align:right; }}
+.ph-ratings > .ph-num {{ text-align:right; font-size:13px; }}
+.ph-ratings > .ph-rule {{ grid-column:1 / -1; height:1px; background:var(--ph-line); }}
+.ph-steps {{ width:100%; }}
+.ph-step {{ display:flex; justify-content:space-between; align-items:baseline; gap:14px; padding:7px 0;
+  border-bottom:1px solid rgba(255,255,255,.06); font-size:14px; }}
+.ph-step:last-child {{ border-bottom:0; }}
+.ph-step-how {{ color:var(--ph-muted); font-size:12px; line-height:1.4; overflow-wrap:anywhere; }}
+.ph-step > .ph-num {{ white-space:nowrap; font-size:13.5px; }}
+.ph-margins tr.ph-played td {{ background:rgba(200,240,74,.10); }}
+.ph-margins td, .ph-margins th {{ padding:6px 8px; }}
+.ph-dialog .q-expansion-item__content {{ padding-left:10px; padding-right:10px; }}
+.ph-margins td:nth-child(2), .ph-margins th:nth-child(2) {{ text-align:left; }}
+/* head-to-head matrix: a narrow column per player, tinted by who leads */
+.ph-matrix td {{ font-family:'IBM Plex Mono',monospace; font-size:12.5px; padding:5px 7px; }}
+.ph-matrix td:first-child {{ font-family:inherit; font-size:13.5px; }}
+.ph-matrix th {{ padding:4px 7px; }}
+.ph-matrix td.ph-win {{ background:rgba(74,222,128,.09); }} .ph-matrix td.ph-loss {{ background:rgba(251,113,133,.09); }}
+.ph-matrix td.ph-self {{ background:rgba(255,255,255,.05); }} .ph-matrix td.ph-none {{ color:var(--ph-muted); opacity:.5; }}
+/* the records of everybody: the best five, value first */
+.ph-toprow {{ display:grid; grid-template-columns:minmax(64px,auto) 1fr; gap:12px; align-items:baseline; font-size:13.5px;
+  padding:7px 6px; margin:0 -6px; border-top:1px solid rgba(255,255,255,.06); border-radius:8px; overflow-wrap:anywhere; }}
+.ph-toprow.ph-first {{ border-top:0; margin-top:6px; }}
+.ph-toprow.ph-first .ph-topvalue {{ font-size:20px; font-weight:600; }}
+.ph-topvalue.ph-win {{ color:var(--ph-win); }}
+/* controls that fold away on a phone (kit.phone_filters) */
+.ph-filters {{ display:flex; flex-direction:column; gap:16px; }}
 /* Compare: key stats side by side */
 .ph-compare-wrap {{ overflow-x:auto; width:100%; }}
 .ph-compare {{ width:100%; border-collapse:collapse; font-size:13.5px; }}
@@ -177,6 +219,14 @@ a.ph-link:hover {{ color:{ACCENT}; border-bottom-color:{ACCENT}; }}
 .ph-other, a.ph-link.ph-other {{ color:{MUTED}; border-bottom-color:transparent; }}
 a.ph-link.ph-other:hover {{ color:{ACCENT}; border-bottom-color:{ACCENT}; }}
 
+/* a small laptop: the menu a little tighter, so the names stay next to their icons */
+.ph-navpill .q-btn__content {{ flex-wrap:nowrap; }}
+@media (max-width: 1370px) {{
+  .ph-nav-wide .ph-navdot {{ width:36px; height:36px; min-width:36px; min-height:36px; }}
+  .ph-navpill {{ height:36px; padding:0 10px 0 7px; font-size:13px; }}
+  .ph-navpill .q-icon {{ font-size:18px; margin-right:5px; }}
+  .ph-nav-sep {{ margin:0 2px; }}
+}}
 @media (max-width: 1250px) {{
   .ph-nav-wide {{ display:none; }} .ph-nav-narrow {{ display:flex; }}
 }}
@@ -191,6 +241,12 @@ a.ph-link.ph-other:hover {{ color:{ACCENT}; border-bottom-color:{ACCENT}; }}
   .ph-table td {{ max-width:150px; padding:6px 8px; }} .ph-table th {{ padding:6px 8px; }}
   .ph-table td:first-child {{ max-width:130px; }}
   .ph-wide-only {{ display:none; }} .ph-phone-only {{ display:block; }}
+  .ph-compare td, .ph-compare th {{ padding-left:5px; padding-right:5px; }}
+  .ph-compare td {{ font-size:12px; }} .ph-compare td:first-child {{ font-size:13px; }}
+  .ph-margins td, .ph-margins td:first-child {{ font-size:12px; }} .ph-margins td, .ph-margins th {{ padding:6px 3px; }}
+  .ph-dialog {{ padding:16px 16px 20px; }}
+  .ph-filters {{ display:none; }} .ph-filters.ph-open {{ display:flex; }}
+  .ph-filter-toggle {{ display:inline-flex; padding:4px 14px; }} .ph-sortbar {{ display:flex; }}
   /* the leaderboard's name column: the whole name, on two lines when needed, instead of "Daan Dui…" */
   .ph-ranked td:first-child {{ max-width:46vw; min-width:132px; white-space:normal; overflow:visible;
     line-height:1.25; padding-left:34px; text-indent:-28px; }}
@@ -295,6 +351,7 @@ NAV: list[tuple[str, list[tuple[str, str, str, str]]]] = [
         ("records", "Records", "emoji_events", "/records"),
         ("stats", "Stats", "insights", "/stats"),
         ("time", "Time", "calendar_month", "/time"),
+        ("season", "Season review", "auto_stories", "/season"),
     ]),
     ("Tools", [
         ("whatif", "What-if calculator", "calculate", "/whatif"),

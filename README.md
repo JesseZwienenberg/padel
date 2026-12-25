@@ -205,7 +205,7 @@ only an unreadable page blocks an import.
 The round icons at the top right (a menu button on a phone) lead to:
 
 - **My players**: everyone who played a match with you, as partner or opponent, and anyone you add with
-  the star next to their name on their Dashboard or in the Leaderboard (tap it again to remove them). In the
+  the star on their profile or in the Leaderboard (tap it again to remove them). In the
   Leaderboard the stars stay out of sight until you turn on "Star players" above the list; then every name
   outside your players has a small, faint star, and a tap changes that row where it is, so you can go down
   the list. Everyone else is shown in
@@ -225,11 +225,20 @@ The round icons at the top right (a menu button on a phone) lead to:
     and "played since". Everything you set here, the columns and the sort order included, is remembered.
   - *Form rating* is the performance rating over the last 10 rated matches: the rating someone has
     been playing at lately. The all-time performance rating is still in the column picker.
-  - Showing more than 150 players at once takes a few seconds the first time (all 986 in the author's
-    database: about 14 s); it runs in the background with a note, and the app keeps answering.
+  - *Pairs*, the second view (the buttons at the top): every pair over the matches they played together, at
+    least 5 of them at first. "Team perf. rating" is the average rating they played at, so the pair on top
+    played the strongest padel. Filters: men / women / mixed, a group, played since, only my players.
+  - *Head-to-head*, the third view: a grid with everyone's record against everyone, or as partners, for the
+    8 to 24 of my players (or of a group) who met each other most. Tap a record for the matches.
+  - On a phone the filters and the columns fold away behind one button.
 - **Match explorer**: preset views, filters (result, dates, partner, opponent, event, side,
   'check' flag, min/max of any numeric column) and a column picker. Tap a column header to sort. The
   view and its columns are remembered.
+- **A match**: tap one in any list for its detail: the four players' ratings before and after, how the rating
+  change comes about step by step, what every other score would have done, and your side and note.
+- **A player**: a name anywhere, or the magnifying glass, opens their profile: rating, level, record and form,
+  your record against and with them, the rating chart, their partners and latest matches. "See every page for
+  this player" shows the other pages from their side.
 - **Compare**: rating over time and key stats side by side (a dot marks the better value on each
   line), common opponents and head-to-head. "What if I play them?" opens the calculator with the
   players filled in. `/compare?with=<player id>` opens with that player.
@@ -262,6 +271,11 @@ The round icons at the top right (a menu button on a phone) lead to:
   group who have played together.
 - **Partners**, **Opponents**, **Records**, **Time**: the aggregations of SPEC §6. Records has the
   bests and the low points; Opponents shows each opponent's rating when you last met and now.
+  The second view of Records, *Everyone*, has the best five of each record among my players, a group or the
+  whole database, over all seasons or one. Of players whose own page is not imported only some matches are
+  known, so their streaks and totals can be incomplete.
+- **Season review**: one season of a player on a page: record, rating, highlights, partners and opponents, the
+  change per month, and all key stats next to the season before.
 - **Stats**: averages, medians and totals over the chosen matches, each with your place among the
   leaderboard's players ("5th of 68") where there is a leaderboard column for it.
   "By rating gap" and "By situation" split the win % and the performance: clear favourite, about even
@@ -274,12 +288,13 @@ The round icons at the top right (a menu button on a phone) lead to:
   mixed GD draw is the opposite); a gender you set by hand always wins and is never overwritten.
 - **Import**, **Data checks**, **Settings**.
 
-The player picker at the top of the analysis pages chooses whose matches you look at. A player's
-name in any table is a link that does the same (`/?player=<id>`); on someone else's Dashboard,
-"Compare with me" and "Back to me" take you on. The choice, the season filter and the settings of the
+The player picker at the top of the analysis pages chooses whose matches you look at (`/?player=<id>` does the
+same); on someone else's Dashboard, "Compare with me" and "Back to me" take you on. A player's name in any
+table links to their profile (`/player?id=<id>`) and leaves that choice alone. The choice, the season filter and the settings of the
 leaderboard, explorer, Compare and Scouting are stored in the database (the `ui_…` rows of the
-settings table), so they survive a restart online and follow you from PC to phone. Wide tables scroll sideways inside their card
-with the first column pinned, so they stay readable on a phone.
+settings table), so they survive a restart online and follow you from PC to phone. On a phone the match lists
+and the Partners, Opponents and Time tables become lists with a "Sort by" picker (turn the phone and they are
+tables again); other wide tables scroll sideways inside their card with the first column pinned.
 
 ## Project layout
 
@@ -295,7 +310,7 @@ padel/
 │  ├─ metrics.py       the derived match table + all aggregations  (pandas only)
 │  ├─ ui.py            shared NiceGUI helpers: data context, pickers, tables, charts
 │  ├─ core/            config (paths, env vars), theme (look + page shell), db (migration runner)
-│  ├─ pages/           one file per page, each with a render() function (15 pages)
+│  ├─ pages/           one file per page, each with a render() function
 │  └─ migrations/      Alembic: env.py and versions/
 ├─ tests/              pytest; tests/fixtures/ holds saved pages with made-up players
 ├─ scripts/            migrate_to_cloud.py: copy the local database online

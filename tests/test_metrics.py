@@ -408,3 +408,62 @@ def test_consistency():
     assert metrics.consistency(t) == pytest.approx(0.3)        # the two freak matches do not decide it
     assert metrics.consistency(t.assign(own_rating=t["own_rating"] - 1)) == pytest.approx(0.3)   # always 1 worse: as steady
     assert metrics.consistency(t.head(9)) is None
+
+
+# ------------------------------------------------------------------ one match (A4)
+
+def _one_match(sets, winner, change, season="2025 - 2026", retired=None, genders="MMMM"):
+    row = {"match_id": 7, "date": pd.Timestamp("2026-03-01"), "season": season, "event_name": "Toernooi", "draw": "HD 5",
+           "round": "Finale", "event_type": "tournament", "location": "", "duration_min": None, "sets": sets,
+           "winner": winner, "reported_change": change, "walkover": False, "retired": retired}
+    for i, (slot, r) in enumerate((("t1p1", 5.0), ("t1p2", 6.0), ("t2p1", 5.4), ("t2p2", 6.0))):
+        row |= {f"{slot}_id": i + 1, f"{slot}_name": "ABCD"[i], f"{slot}_gender": genders[i], f"{slot}_rating": r}
+    return pd.DataFrame([row])
+
+
+def test_match_detail_ratings_steps_and_margins():
+    from padel import rating
+    p = rating.predict([5.0, 6.0], [5.4, 6.0], [(6, 4), (6, 3)], winner="a")
+    raw = _one_match([(6, 4), (6, 3)], 1, round(p.change_a, 4))
+    d = metrics.match_detail(raw, 7, 4)                    # from the losing side, the second player of team 2
+    assert not d["won"] and d["sets"] == "4-6 3-6" and not d["check"]
+    ours, theirs = d["teams"]
+    assert [x["name"] for x in ours] == ["D", "C"] and [x["name"] for x in theirs] == ["A", "B"]
+    assert ours[0]["before"] == 6.0 and ours[0]["after"] == pytest.approx(6.0 - round(p.change_a, 4))
+    assert theirs[0]["after"] == pytest.approx(5.0 + round(p.change_a, 4))
+    steps = {s["label"]: s for s in d["steps"]}
+    assert steps["Winners' average"]["value"] == "5.5000" and steps["Rating gap"]["value"] == "+0.2000"
+    assert steps["Expected score of the winners"]["value"] == f"{p.expected_winner:.1%}"
+    assert steps["Actual score of the winners"]["value"] == f"{0.5 + 5 / 24:.1%}"
+    assert steps["Change for the winners"]["gain"] == pytest.approx(-p.raw)
+    assert steps["Official change"]["gain"] == pytest.approx(-round(p.change_a, 4))
+    assert "After the rule" not in steps
+    played = [m for m in d["margins"] if m["played"]]
+    assert len(played) == 1 and played[0]["margin"] == 5
+    assert played[0]["gain_if_lost"] == pytest.approx(ours[0]["gain"], abs=1e-4)      # our side of the table
+    assert d["win_chance"] < d["expected"] < 0.5
+
+
+def test_match_detail_of_the_special_cases():
+    # a favourite's narrow win: the rule keeps the winners from getting worse
+    d = metrics.match_detail(_one_match([(7, 6), (0, 6), (10, 8)], 1, 0.0), 7, 1)
+    steps = {s["label"]: s for s in d["steps"]}
+    assert steps["After the rule"]["gain"] == 0.0 and steps["Change for the winners"]["gain"] < 0
+    assert "Fewer games than the losers counts as 0" in steps["Actual score of the winners"]["how"]
+    assert "super tiebreak is one game" in steps["Actual score of the winners"]["how"]
+    # a retirement says what it was rated as; a gender bonus is in the average
+    d = metrics.match_detail(_one_match([(6, 4), (3, 1)], 1, -0.2, retired=True, genders="MFMM"), 7, 1, c=1.6)
+    steps = {s["label"]: s for s in d["steps"]}
+    assert "rated as 6-4 6-1 after the retirement" in steps["Actual score of the winners"]["how"]
+    assert "0.8000 for more women" in steps["Winners' average"]["how"] and steps["Winners' average"]["value"] == "6.3000"
+    # a season before the formula: no change is worked out, and no other margins
+    d = metrics.match_detail(_one_match([(6, 4), (6, 3)], 1, -0.1, season="2023 - 2024"), 7, 1)
+    assert not d["formula"] and d["margins"] == [] and "2025 - 2026" in d["steps"][-1]["how"]
+    # without a rating there is nothing to work out, and a walkover has no detail
+    raw = _one_match([(6, 4), (6, 3)], 1, None)
+    raw["t2p1_rating"] = float("nan")
+    d = metrics.match_detail(raw, 7, 1)
+    assert d["steps"] == [] and d["expected"] is None and d["teams"][0][0]["after"] is None
+    assert metrics.match_detail(raw.assign(walkover=True), 7, 1) is None
+    assert metrics.match_detail(raw, 8, 1) is None and metrics.match_detail(raw, 7, 99) is None
+    assert metrics.match_owner(raw, 7, [2, 3, 4]) == 1 and metrics.match_owner(raw, 7, [2, 3]) is None

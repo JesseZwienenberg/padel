@@ -8,13 +8,14 @@ from __future__ import annotations
 import datetime as dt
 import json
 import math
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Callable
 
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-from nicegui import app, ui
+from nicegui import app, run, ui
 
 from padel import db, metrics
 from padel.core import theme
@@ -57,10 +58,9 @@ class Ctx:
 
     def leaderboard(self, min_matches: int = 1, only=None) -> pd.DataFrame:
         """One row per player with every leaderboard stat, for the players with at least `min_matches`
-        matches (and in `only`, when given). The rating formula runs over each player's matches, which is
-        what takes the time, so every player's row is computed once and kept until `refresh()`: only the
-        players asked for are computed, and asking again (another cutoff, the switch "Only my players",
-        coming back to the page) only computes the ones not kept yet."""
+        matches (and in `only`, when given). Every player's row is computed once and kept until
+        `refresh()`: only the players asked for are computed, and asking again (another cutoff, the switch
+        "Only my players", coming back to the page) only computes the ones not kept yet."""
         kept = _leaderboards.setdefault(db.database_url(), {"rows": [], "done": set()})
         wanted = self._board_wanted(min_matches, only)
         todo = wanted - kept["done"]
@@ -80,9 +80,22 @@ class Ctx:
         kept = _leaderboards.get(db.database_url(), {"done": set()})
         return len(self._board_wanted(min_matches, only) - kept["done"])
 
+    def tables(self) -> pd.DataFrame:
+        """Everybody's match table in one long table (`metrics.match_tables`, excluded matches left out),
+        kept until `refresh()`: for the views over all players (pairs, records for everyone)."""
+        url = db.database_url()
+        if url not in _tables:
+            _tables[url] = metrics.match_tables(
+                self.raw, c=self.c, formula_from=self.formula_from, orders=self.orders,
+                annotations=self.annotations, drop_excluded=True, win_k=self.win_k, wins_above=self.wins_above)
+        return _tables[url]
+
+    def tables_ready(self) -> bool:
+        """False when `tables()` still has to work out more matches than fit in the building of a page."""
+        return db.database_url() in _tables or len(self.raw) <= QUICK_BUILD_MATCHES
+
     def player_rows(self, player_ids) -> pd.DataFrame:
-        """The leaderboard rows of just these players (any number of matches), computed for them alone:
-        the full leaderboard takes seconds, a tournament's players a moment."""
+        """The leaderboard rows of just these players (any number of matches), computed for them alone."""
         return metrics.leaderboard(
             self.raw, self.players, c=self.c, formula_from=self.formula_from, orders=self.orders,
             annotations=self.annotations, seasons=self.seasons, win_k=self.win_k, wins_above=self.wins_above,
@@ -110,6 +123,13 @@ class Ctx:
 
 _cache: dict[str, dict] = {}
 _leaderboards: dict[str, dict] = {}      # url -> {"rows": [leaderboard rows], "done": player ids computed}
+_tables: dict[str, pd.DataFrame] = {}    # url -> everybody's match table (Ctx.tables)
+
+# More than this at once is worked out in a worker thread, after the page is sent (see "Never do slow work
+# while a page is being built" in CLAUDE.md). 1,000 players with 3,000 matches take about half a second on
+# a PC and longer on the online server.
+QUICK_BUILD_PLAYERS = 500
+QUICK_BUILD_MATCHES = 1500
 
 
 def _roster_members(data: dict) -> None:
@@ -151,6 +171,7 @@ def refresh() -> None:
     """Call after every write, so the next page render reads fresh data."""
     _cache.clear()
     _leaderboards.clear()
+    _tables.clear()
 
 
 def star_state(player_id) -> str | None:
@@ -182,6 +203,21 @@ def set_my_player(player_id: int, added: bool) -> None:
         return
     data["added"] = added_now
     data["mine"] = frozenset(metrics.my_players(data["raw"], data["me_id"], added_now))
+
+
+def set_annotation(match_id: int, player_id: int, **fields) -> None:
+    """Save a match's side or note (`db.upsert_annotation`). No number depends on them, so like a star this
+    keeps the rest of the data (and the leaderboard rows) instead of `refresh()`; leaving a match out of
+    the analysis does change numbers and is not for here."""
+    if not set(fields) <= {"side", "note"}:
+        raise KeyError(", ".join(fields))
+    with db.session_scope() as s:
+        db.upsert_annotation(s, match_id, player_id, **fields)
+        s.flush()
+        annotations = db.load_annotations_df(s)
+    data = _cache.get(db.database_url())
+    if data is not None:
+        data["annotations"] = annotations
 
 
 def no_data(c: Ctx) -> bool:
@@ -246,7 +282,7 @@ def query_ids(name: str) -> list[int]:
 
 def apply_query() -> None:
     """`?player=12` on any page chooses whose matches are shown (and remembers it, like the picker).
-    This is what a player's name in a table links to."""
+    The profile page has a button that does this."""
     ids = query_ids("player")
     if ids:
         app.storage.user["perspective_id"] = ids[0]
@@ -265,8 +301,13 @@ def player_url(player_id, page: str = "/") -> str:
     return f"{page}?player={int(player_id)}"
 
 
+def profile_url(player_id) -> str:
+    """The player's own page. Every name links there: it leaves alone whose matches the other pages show."""
+    return f"/player?id={int(player_id)}"
+
+
 async def open_player_search() -> None:
-    """The magnifying glass in the top bar: type part of a name, pick the player, and their dashboard
+    """The magnifying glass in the top bar: type part of a name, pick the player, and their profile
     opens. My players first, then the others (greyed), each most matches first (`Ctx.player_labels`)."""
     labels = ctx().player_labels()
     if not labels:
@@ -280,7 +321,7 @@ async def open_player_search() -> None:
     pid = await dialog
     dialog.delete()
     if pid is not None:
-        ui.navigate.to(player_url(pid))
+        ui.navigate.to(profile_url(pid))
 
 
 theme.player_search = open_player_search
@@ -342,6 +383,46 @@ def perspective_bar(c: Ctx, on_change: Callable[[], None], seasons: bool = True)
     bar()
 
 
+@contextmanager
+def phone_filters(label: str = "Filters"):
+    """Controls that are always there on a wide screen and fold away behind one button on a phone (the
+    stylesheet decides, the server does not know the width). They start folded."""
+    toggle = ui.button(label, icon="tune", color=None).props("outline rounded no-caps dense").classes(
+        "ph-phone-only ph-filter-toggle").mark("filters-toggle")
+    panel = ui.element("div").classes("ph-filters w-full")
+
+    def flip() -> None:
+        shown = "ph-open" in panel.classes
+        panel.classes(remove="ph-open") if shown else panel.classes(add="ph-open")
+        toggle.props(f"icon={'tune' if shown else 'expand_less'}")
+
+    toggle.on_click(flip)
+    with panel:
+        yield
+
+
+def with_tables(c: Ctx, draw: Callable[[pd.DataFrame], None]) -> None:
+    """Draw something that needs everybody's match table (`Ctx.tables`): at once when it is there or small,
+    else after a note, when a worker thread has made it (a page has to be sent within seconds)."""
+    if c.tables_ready():
+        draw(c.tables())
+        return
+    box = ui.column().classes("w-full gap-4")
+    with box, ui.row().classes("items-center gap-3"):
+        ui.spinner(size="md")
+        ui.label("Going through everybody's matches. This takes a moment, once.").classes("ph-muted text-sm")
+
+    async def build() -> None:
+        t = await run.io_bound(c.tables)
+        if box.is_deleted:          # another view was chosen in the meantime
+            return
+        box.clear()
+        with box:
+            draw(t)
+
+    ui.timer(0.05, build, once=True)
+
+
 def empty_selection() -> None:
     theme.note("No rated matches for this selection.", "warning")
 
@@ -371,6 +452,9 @@ COLUMNS: dict[str, tuple[str, str | None, str | None]] = {
     "round": ("Round", None, None), "event_type": ("Type", None, None), "location": ("Location", None, None),
     "partner": ("Partner", None, None), "opponents": ("Opponents", None, None),
     "opponent": ("Opponent", None, None), "pair": ("Opponent pair", None, None),
+    # pair leaderboard (one row per pair, over their matches together)
+    "pair_name": ("Pair", None, None),
+    "pair_rating": ("Avg rating now", "f4", "The average of the two players' ratings now."),
     "opp1": ("Opponent 1", None, None), "opp2": ("Opponent 2", None, None), "result": ("Result", None, None),
     "sets": ("Score", None, None), "side": ("Side", None, None), "note": ("Note", None, None),
     "month": ("Month", "month", None), "weekday": ("Weekday", None, None),
@@ -480,7 +564,10 @@ COLUMNS: dict[str, tuple[str, str | None, str | None]] = {
 
 HIDDEN = ["match_id", "seq", "partner_id", "opp1_id", "opp2_id", "opp_id", "won", "score_s"]
 
-_NULL_SORT = "(a, b) => (a == null) - (b == null) || (a > b) - (a < b)"
+# A missing value sorts last, whichever way round. As the table's own method, because Quasar puts missing
+# values first before it asks a column's `sort`.
+_SORT_METHOD = ("(rows, col, down) => !col ? rows : [...rows].sort((x, y) => { const a = x[col], b = y[col]; "
+                "return (a == null) - (b == null) || ((a > b) - (a < b)) * (down ? -1 : 1); })")
 
 
 def _is_delta(fmt: str | None) -> bool:
@@ -586,7 +673,7 @@ def _table_spec(df: pd.DataFrame, columns: list[str] | None, formats: dict | Non
         numeric = fmt not in (None, "date", "bool", "month")
         col = {"name": c, "field": c, "label": labels.get(c, label), "sortable": True,
                "align": "right" if numeric else "left", "help": tip,
-               ":format": _js_format(fmt), ":sort": _NULL_SORT}
+               ":format": _js_format(fmt)}
         if _is_delta(fmt):
             col[":classes"] = _js_tone(c, fmt)
         elif c == "result":     # W green, L red: a long match list can be scanned at a glance
@@ -596,21 +683,21 @@ def _table_spec(df: pd.DataFrame, columns: list[str] | None, formats: dict | Non
 
 
 # A column with a player's name -> the column of `df` with that player's id. When the id column is in
-# the frame, the name is a link to that player (the Dashboard with ?player=id). "opponents" holds two
+# the frame, the name is a link to that player's profile (/player?id=). "opponents" holds two
 # names and links each of them.
 PLAYER_LINKS = {"partner": "partner_id", "opponent": "opp_id", "opp1": "opp1_id", "opp2": "opp2_id",
                 "player": "player_id"}
 _LINK_CELL = """
     <q-td :props="props">
       <a v-if="props.row['_id_%(col)s'] != null" :class="['ph-link', props.row['_who_%(col)s']]"
-         :href="'/?player=' + props.row['_id_%(col)s']">{{ props.value }}</a>
+         :href="'/player?id=' + props.row['_id_%(col)s']" @click.stop>{{ props.value }}</a>
       <template v-else>{{ props.value }}</template>
     </q-td>"""
 _OPPONENTS_CELL = """
     <q-td :props="props">
       <template v-if="props.row._id_opp1 != null && props.row._id_opp2 != null">
-        <a :class="['ph-link', props.row._who_opp1]" :href="'/?player=' + props.row._id_opp1">{{ props.row._n_opp1 }}</a> /
-        <a :class="['ph-link', props.row._who_opp2]" :href="'/?player=' + props.row._id_opp2">{{ props.row._n_opp2 }}</a>
+        <a :class="['ph-link', props.row._who_opp1]" :href="'/player?id=' + props.row._id_opp1" @click.stop>{{ props.row._n_opp1 }}</a> /
+        <a :class="['ph-link', props.row._who_opp2]" :href="'/player?id=' + props.row._id_opp2" @click.stop>{{ props.row._n_opp2 }}</a>
       </template>
       <template v-else>{{ props.value }}</template>
     </q-td>"""
@@ -677,9 +764,13 @@ def table(df: pd.DataFrame, columns: list[str] | None = None, *, height: int | N
     """
     spec, fmts, cols = _table_spec(df, columns, formats, labels)
     rows = _rows(df, cols, fmts)
-    link_slots = _player_links(df, cols, rows)
+    return _plain_table(spec, rows, _player_links(df, cols, rows), height)
+
+
+def _plain_table(spec: list[dict], rows: list[dict], link_slots: dict[str, str], height: int | None) -> ui.table:
     t = ui.table(columns=spec, rows=rows, row_key="_i", pagination=0).props(
         "flat dense hide-bottom virtual-scroll").classes("ph-table")
+    t._props[":sort-method"] = _SORT_METHOD
     for name, template in link_slots.items():
         t.add_slot(name, template)
     t.add_slot("header-cell", '<q-th :props="props">{{ props.col.label }}'
@@ -689,8 +780,113 @@ def table(df: pd.DataFrame, columns: list[str] | None = None, *, height: int | N
     return t
 
 
+# ------------------------------------------------------------------ the same table as a list on a phone
+#
+# Below PHONE_PX (the stylesheet's phone width) Quasar draws the table in its "grid" mode: one block per row
+# from the `item` slot instead of cells next to each other, so nothing scrolls sideways. It is one table with
+# one set of rows, whatever the screen: turn the phone and it is a table again. In place of the header there
+# is a "Sort by" picker, and a long list starts with the first rows and a "Show all" button; both are only
+# visible on a phone.
+PHONE_PX = 640
+LIST_CAPS = (15, 50)        # the two lengths a list can start with (classes ph-cap-15 / ph-cap-50 in the theme)
+SORT_FROM = 10              # no sort picker for a list this short: it is all on the screen
+_AS_LISTED = ""             # the "Sort by" option for the order the rows came in
+
+
+def _first_descending(name: str, fmt: str | None) -> bool:
+    """Which way round a column sorts at the first pick: the highest or newest first, except for text and
+    where a lower number is better (a rating, a rating change)."""
+    if fmt is None or _is_delta(fmt) or fmt == "prf2":
+        return False
+    return not ("rating" in name or name in metrics.LEADERBOARD_LOWER_FIRST)
+
+
+@contextmanager
+def _phone_list(spec: list[dict], fmts: dict[str, str | None], n: int, item: str, cap: int):
+    """Everything around a table that is a list on a phone; the body makes the table and puts it in the
+    dict it gets as "t"."""
+    order = {"col": _AS_LISTED, "descending": False}
+    made: dict = {}
+
+    def sort() -> None:
+        made["t"].run_method("setPagination", {"sortBy": order["col"] or None, "descending": order["descending"],
+                                               "page": 1, "rowsPerPage": 0})
+        flip.set_enabled(bool(order["col"]))
+        flip.props(f"icon={'arrow_downward' if order['descending'] else 'arrow_upward'}")
+
+    def pick(e) -> None:
+        order["col"] = e.value or _AS_LISTED
+        order["descending"] = bool(order["col"]) and _first_descending(order["col"], fmts.get(order["col"]))
+        sort()
+
+    def turn() -> None:
+        order["descending"] = not order["descending"]
+        sort()
+
+    if n > SORT_FROM:
+        with ui.element("div").classes("ph-phone-only ph-sortbar"):
+            ui.select({_AS_LISTED: "As listed", **{c["name"]: c["label"] for c in spec}}, value=_AS_LISTED,
+                      label="Sort by", on_change=pick).props("outlined dense options-dense").classes(
+                "grow").mark("phone-sort")
+            flip = ui.button(icon="arrow_upward", color=None, on_click=turn).props("flat round dense").mark(
+                "phone-sort-turn")
+            flip.set_enabled(False)
+    yield made
+    t = made["t"]
+    t.props(f':grid="Quasar.Screen.width <= {PHONE_PX}"').add_slot("item", item)
+    if n > cap:
+        t.classes(f"ph-cap-{cap}")
+
+        def show_all() -> None:
+            t.classes(remove=f"ph-cap-{cap}")
+            more.delete()
+        with ui.element("div").classes("ph-phone-only w-full") as more:
+            ui.button(f"Show all {n}", icon="expand_more", color=None, on_click=show_all).props(
+                "outline rounded no-caps dense").classes("w-full").mark("phone-show-all")
+
+
+# the title of a list row: the first column, a link when it is a player
+_STAT_ITEM = """
+    <div class="ph-matchrow">
+      <div class="ph-matchrow-top">
+        <div class="ph-stat-title">
+          <a v-if="props.row['_id_' + props.cols[0].name] != null" :class="['ph-link', props.row['_who_' + props.cols[0].name]]"
+             :href="'/player?id=' + props.row['_id_' + props.cols[0].name]" @click.stop>{{ props.cols[0].value }}</a>
+          <template v-else>{{ props.cols[0].value }}</template>
+        </div>
+        <template v-for="c in props.cols" :key="c.name"><span v-if="c.name === '%(lead)s'"
+          :class="['ph-num', typeof c.classes === 'function' ? c.classes(props.row) : '']">{{ c.value }}</span></template>
+      </div>
+      <div v-if="props.row._line" class="ph-matchrow-names ph-muted">{{ props.row._line }}</div>
+      <div class="ph-matchrow-extra"><template v-for="c in props.cols" :key="c.name"><span
+        v-if="!%(skip)s.includes(c.name)">{{ c.label }} <span
+        :class="typeof c.classes === 'function' ? c.classes(props.row) : ''">{{ c.value }}</span></span></template></div>
+    </div>"""
+_LINE_COLS = ("matches", "wins", "losses", "win_pct")
+
+
+def stat_table(df: pd.DataFrame, columns: list[str], *, lead: str = "net_gain", height: int | None = None) -> ui.table:
+    """`table` for one row per partner, opponent, month, ...: on a phone every row is a block with the first
+    column as its title, `lead` (the rating change) next to it, "12 matches · 7-5 · 58%" below that and the
+    other columns as 'label value'."""
+    spec, fmts, cols = _table_spec(df, columns, None, None)
+    rows = _rows(df, cols, fmts)
+    if set(_LINE_COLS) <= set(df.columns):
+        for row, r in zip(rows, df[list(_LINE_COLS)].itertuples(index=False)):
+            row["_line"] = (f"{int(r.matches)} match{'' if r.matches == 1 else 'es'} · {int(r.wins)}-{int(r.losses)}"
+                            f" · {format_value(r.win_pct, 'pct0')}")
+        skip = [cols[0], lead, *_LINE_COLS]
+    else:
+        skip = [cols[0], lead]
+    links = _player_links(df, cols, rows)
+    with _phone_list(spec, fmts, len(rows), _STAT_ITEM % {"lead": lead, "skip": json.dumps(skip).replace('"', "'")},
+                     LIST_CAPS[0]) as made:
+        made["t"] = _plain_table(spec, rows, links, height)
+    return made["t"]
+
+
 def format_value(v, fmt: str | None) -> str:
-    """One value as the tables show it, for places that are not a table (the phone match list).
+    """One value as the tables show it, for text around a table.
     Mirrors `_js_format`; a gain is shown as the change of the rating number."""
     if v is None or (isinstance(v, float) and math.isnan(v)) or v is pd.NaT or v == "":
         return "–" if fmt != "bool" else ""
@@ -718,53 +914,74 @@ def format_value(v, fmt: str | None) -> str:
 
 
 MATCH_LIST_BASE = ["date", "result", "sets", "partner", "opponents", "gain"]
-MATCH_LIST_MAX = 150        # the phone list shows at most this many matches (the table shows all)
+_MATCH_ITEM = """
+    <div class="ph-matchrow ph-tappable" @click="$parent.$emit('open', props.row._mid)">
+      <div class="ph-matchrow-top">
+        <div><span class="ph-muted">{{ props.row._m.date }}</span>
+          <span :class="props.row._m.result === 'W' ? 'ph-win' : 'ph-loss'" style="font-weight:600">{{ props.row._m.result }}</span>
+          <span class="ph-num">{{ props.row._m.sets }}</span></div>
+        <span :class="['ph-num', props.row._m.tone]">{{ props.row._m.change }}</span>
+      </div>
+      <div class="ph-matchrow-names"><span class="ph-muted">with</span>
+        <template v-for="(p, i) in props.row._m.players" :key="i">
+          <span v-if="i" class="ph-muted">{{ i === 1 ? 'vs' : '/' }}</span>
+          <a v-if="p.id != null" :class="['ph-link', p.who]" :href="'/player?id=' + p.id" @click.stop>{{ p.name }}</a>
+          <span v-else>{{ p.name }}</span>
+        </template>
+      </div>
+      <div v-if="props.cols.some(c => !%(base)s.includes(c.name))" class="ph-matchrow-extra"><template
+        v-for="c in props.cols" :key="c.name"><span v-if="!%(base)s.includes(c.name)">{{ c.label }} {{ c.value }}</span></template></div>
+    </div>""" % {"base": str([*MATCH_LIST_BASE, "opp1", "opp2"])}
 
 
-def match_table(df: pd.DataFrame, columns: list[str], *, height: int | None = None) -> None:
-    """A table of matches that reads well on a phone too.
+def match_table(df: pd.DataFrame, columns: list[str], *, height: int | None = None,
+                on_annotate: Callable[[int, dict], None] | None = None) -> ui.table:
+    """A table of matches that reads well on a phone too: there every match is a block of two or three
+    lines: date, result, score and the rating change on top, partner and opponents below (names are
+    links), and the other chosen columns as small 'label value' pairs (see `_phone_list`).
 
-    On a wide screen it is `table()`. Below 640 px the table is hidden and the same matches show as
-    two-line rows: date, result, score and the rating change on top, partner and opponents below
-    (names are links), and the other chosen columns as small 'label value' pairs on a third line.
-    Both are in the page and CSS picks one, because the server does not know the screen width.
-    The phone list has no header to sort on; it follows the order of `df`.
-    """
-    with ui.element("div").classes("ph-wide-only w-full"):
-        table(df, columns, height=height)
+    A tap on a match opens its detail (`pages/match_detail.py`), from the side of the player the row is
+    about. A side or note saved there is put in the row; `on_annotate(match_id, fields)` is for a caller
+    that keeps the frame."""
     if not set(MATCH_LIST_BASE) <= set(df.columns):
-        return
-    extra = [c for c in columns if c in df.columns and c not in MATCH_LIST_BASE and c not in HIDDEN
-             and c not in ("opp1", "opp2")]
-    has_ids = {"partner_id", "opp1_id", "opp2_id", "opp1", "opp2"} <= set(df.columns)
-    with ui.element("div").classes("ph-phone-only ph-matchlist w-full"):
-        for r in df.head(MATCH_LIST_MAX).to_dict("records"):
-            with ui.element("div").classes("ph-matchrow"):
-                with ui.element("div").classes("ph-matchrow-top"):
-                    with ui.element("div"):
-                        ui.label(f"{pd.Timestamp(r['date']):%d-%m-%Y}").classes("ph-muted")
-                        ui.label(str(r["result"])).classes("ph-win" if r["result"] == "W" else "ph-loss").style(
-                            "font-weight:600")
-                        ui.label(str(r["sets"])).classes("ph-num")
-                    tone = change_tone(r["gain"])
-                    ui.label(change_text(r["gain"])).classes("ph-num" + (f" ph-{tone}" if tone else ""))
-                with ui.element("div").classes("ph-matchrow-names"):
-                    ui.label("with").classes("ph-muted")
-                    if has_ids and is_set(r["partner_id"]):
-                        ui.link(str(r["partner"]), player_url(r["partner_id"])).classes("ph-link " + who(r["partner_id"]))
-                        ui.label("vs").classes("ph-muted")
-                        ui.link(str(r["opp1"]), player_url(r["opp1_id"])).classes("ph-link " + who(r["opp1_id"]))
-                        ui.label("/").classes("ph-muted")
-                        ui.link(str(r["opp2"]), player_url(r["opp2_id"])).classes("ph-link " + who(r["opp2_id"]))
-                    else:
-                        ui.label(f"{r['partner']} vs {r['opponents']}")
-                if extra:
-                    ui.label(" · ".join(
-                        f"{col_label(c)} {format_value(r[c], COLUMNS.get(c, (None, None, None))[1])}"
-                        for c in extra)).classes("ph-matchrow-extra")
-        if len(df) > MATCH_LIST_MAX:
-            ui.label(f"The first {MATCH_LIST_MAX} of {len(df)} matches. Narrow the filters to see the rest, "
-                     "or turn the phone sideways for the full table.").classes("ph-muted text-xs")
+        return table(df, columns, height=height)
+    spec, fmts, cols = _table_spec(df, columns, None, None)
+    rows = _rows(df, cols, fmts)
+    links = _player_links(df, cols, rows)
+    names = [(n, i) for n, i in (("partner", "partner_id"), ("opp1", "opp1_id"), ("opp2", "opp2_id"))]
+    split = {"opp1", "opp2"} <= set(df.columns)
+    for row, r in zip(rows, df.to_dict("records")):
+        tone = change_tone(r["gain"])
+        row["_m"] = {
+            "date": format_value(r["date"], "date"), "result": r["result"], "sets": r["sets"],
+            "change": change_text(r["gain"]), "tone": f"ph-{tone}" if tone else "",
+            "players": [{"name": r[n], "id": int(r[i]) if is_set(r.get(i)) else None, "who": who(r.get(i))}
+                        for n, i in names] if split else [
+                {"name": r["partner"], "id": None, "who": ""}, {"name": r["opponents"], "id": None, "who": ""}]}
+        row["_mid"] = int(r["match_id"]) if is_set(r.get("match_id")) else None
+    with _phone_list(spec, fmts, len(rows), _MATCH_ITEM, LIST_CAPS[1]) as made:
+        t = made["t"] = _plain_table(spec, rows, links, height)
+
+    def annotated(match_id: int, fields: dict) -> None:
+        for row in t.rows:
+            if row["_mid"] == match_id:
+                row.update({k: v for k, v in fields.items() if k in row})
+        t.update()
+        if on_annotate is not None:
+            on_annotate(match_id, fields)
+
+    def open_detail(match_id) -> None:
+        from padel.pages import match_detail       # here: the pages import this module
+        r = df[df["match_id"] == match_id].iloc[0]
+        owner = metrics.match_owner(ctx().raw, match_id, [r["partner_id"], r["opp1_id"], r["opp2_id"]])
+        if owner is not None:
+            match_detail.show(match_id, owner, on_annotate=annotated)
+
+    if {"match_id", "partner_id", "opp1_id", "opp2_id"} <= set(df.columns):
+        t.classes("ph-rows-open")
+        t.on("rowClick", lambda e: open_detail(e.args[1]["_mid"]), [[], ["_mid"], None])     # a table row
+        t.on("open", lambda e: open_detail(e.args))                                         # a list row
+    return t
 
 
 # A ranked table: the server sorts (so every row's rank is known, ties included) instead of Quasar.
@@ -793,8 +1010,9 @@ def ranked_rows(df: pd.DataFrame, cols: list[str], fmts: dict[str, str | None], 
     """The rows of a ranked table, sorted on `sort`: each has its `_rank`, `_sel` is true for the row whose
     `id_column` is `selected_id`, and when that row is more than `pin_after` rows down a copy of it
     (`_pin`, `_i` -1) comes first. `extra` maps row keys to columns of `df` that are not shown as
-    columns: `_id` (the row's id, for links), `_note` (small text after the name) and `_dim`
-    (true = the cells in the table's `dim_columns` are greyed)."""
+    columns: `_id` (the row's id, for links), `_note` (small text after the name), `_dim`
+    (true = the cells in the table's `dim_columns` are greyed), `_sel` (which rows to highlight) and, for a
+    pair, `_name` / `_name2` with `_id` / `_id2`: two names in the first column, each its own link."""
     df, rank = sort_ranked(df, sort, ascending, fmts.get(sort))
     rows = _rows(df, cols, fmts)
     pos = None
@@ -805,9 +1023,12 @@ def ranked_rows(df: pd.DataFrame, cols: list[str], fmts: dict[str, str | None], 
             row[key] = _cell(df[col].iloc[i])
         if "_id" in row:
             row["_who"] = who(row["_id"])
-        row["_sel"] = selected_id is not None and int(df[id_column].iloc[i]) == selected_id
-        if row["_sel"]:
-            pos = i
+        if "_id2" in row:
+            row["_who2"] = who(row["_id2"])
+        if "_sel" not in row:           # (a caller can say itself which rows to highlight)
+            row["_sel"] = selected_id is not None and int(df[id_column].iloc[i]) == selected_id
+            if row["_sel"]:
+                pos = i
     if pos is not None and pos >= pin_after:
         rows.insert(0, {**rows[pos], "_i": -1, "_pin": True})
     return rows
@@ -848,8 +1069,10 @@ def ranked_table(df: pd.DataFrame, columns: list[str], *, sort: str, ascending: 
         </q-th>""")
     t.add_slot(f"body-cell-{cols[0]}", """
         <q-td :props="props">
-          <span class="ph-rank">{{ props.row._rank ?? '' }}</span><a v-if="props.row._id != null"
-            :class="['ph-link', props.row._who]" :href="'/?player=' + props.row._id">{{ props.value }}</a><template v-else>{{ props.value }}</template>
+          <span class="ph-rank">{{ props.row._rank ?? '' }}</span><template v-if="props.row._id2 != null"><a
+            :class="['ph-link', props.row._who]" :href="'/player?id=' + props.row._id">{{ props.row._name }}</a> / <a
+            :class="['ph-link', props.row._who2]" :href="'/player?id=' + props.row._id2">{{ props.row._name2 }}</a></template><a v-else-if="props.row._id != null"
+            :class="['ph-link', props.row._who]" :href="'/player?id=' + props.row._id">{{ props.value }}</a><template v-else>{{ props.value }}</template>
           <span v-if="props.row._note" class="ph-rownote">{{ props.row._note }}</span>
           <q-icon v-if="props.row._pin" name="push_pin" size="14px" class="q-ml-xs ph-pin-icon"/>
           <q-btn v-if="props.row._star === 'on' || props.row._star === 'off'" flat round dense size="sm"

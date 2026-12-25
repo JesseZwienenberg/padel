@@ -1,23 +1,47 @@
-"""Leaderboard: every player in the database, sortable on any stat, with cutoffs on matches and rating."""
+"""Leaderboard: every player in the database, sortable on any stat, with cutoffs on matches and rating. Two
+more views on the same page: the pairs (`pair_board`) and who beat whom (`matrix`)."""
 from __future__ import annotations
 
 from nicegui import run, ui
 
-SLOW_BUILD_PLAYERS = 150    # building more players than this at once happens in a worker thread
-
 from padel import metrics
 from padel import ui as kit
 from padel.core import theme
+from padel.pages import matrix, pair_board
+
+VIEWS = {"players": "Players", "pairs": "Pairs", "matrix": "Head-to-head"}
+CAPTIONS = {
+    "players": "Your players, or with the switch off everyone in the database. Tap a column header to sort; the "
+               "small number before a name is the rank on that column.",
+    "pairs": pair_board.CAPTION, "matrix": matrix.CAPTION}
 
 
 def render() -> None:
     c = kit.ctx()
-    with theme.page_shell("Leaderboard", active="leaderboard", subtitle=(
-            "Your players, or with the switch off everyone in the database. Tap a column header to sort; the "
-            "small number before a name is the rank on that column.")):
+    with theme.page_shell("Leaderboard", active="leaderboard"):
         if kit.no_data(c):
             return
-        _leaderboard(c)
+        # /leaderboard?view=pairs opens that view; ?sort= is about the players
+        wanted = "players" if kit.query("sort") else kit.query("view")
+        state = kit.load_prefs("leaderboard_view", {"view": "players"})
+        if wanted in VIEWS:
+            state["view"] = wanted
+        if state["view"] not in VIEWS:
+            state["view"] = "players"
+
+        @ui.refreshable
+        def view() -> None:
+            ui.label(CAPTIONS[state["view"]]).classes("ph-muted text-sm")
+            {"players": _leaderboard, "pairs": pair_board.section, "matrix": matrix.section}[state["view"]](kit.ctx())
+
+        def choose(e) -> None:
+            state["view"] = e.value
+            kit.save_prefs("leaderboard_view", state)
+            view.refresh()
+
+        ui.toggle(VIEWS, value=state["view"], on_change=choose).props("unelevated rounded no-caps").mark(
+            "leaderboard-view")
+        view()
 
 
 def _why_hidden(c: kit.Ctx, board, pid: int, min_matches: int, min_rating: float | None,
@@ -94,13 +118,13 @@ def _leaderboard(c: kit.Ctx) -> None:
         only = (set(c.mine) if group is None else group & set(c.mine)) if mine_only else group
         # only the players that can be shown are computed (cutoff, my players, group), each once
         to_build = c.leaderboard_to_build(f["min_matches"], only)
-        if to_build > SLOW_BUILD_PLAYERS:
-            # hundreds of players take seconds: say so, build in a worker thread (the app keeps
-            # answering) and draw the table when it is there. Not awaited here: the page itself must
-            # be sent at once, also when a low minimum is remembered from last time.
+        if to_build > kit.QUICK_BUILD_PLAYERS:
+            # a whole database takes a moment (more online): say so, build in a worker thread (the app
+            # keeps answering) and draw the table when it is there. Not awaited here: the page itself
+            # must be sent at once, also when a low minimum is remembered from last time.
             with ui.row().classes("items-center gap-3"):
                 ui.spinner(size="md")
-                ui.label(f"Working out the numbers of {to_build} players. This takes a few seconds, once."
+                ui.label(f"Working out the numbers of {to_build} players. This takes a moment, once."
                          ).classes("ph-muted text-sm").mark("leaderboard-building")
 
             async def build(n: int = f["min_matches"], who: set | None = only) -> None:
@@ -218,39 +242,42 @@ def _leaderboard(c: kit.Ctx) -> None:
 
     # debounce: wait for the typing to pause, so a half-typed number does not redraw (or build) anything
     typed = "outlined dense debounce=600"
-    with ui.row().classes("items-center gap-4 w-full").style("flex-wrap:wrap"):
-        ui.number("Minimum matches", value=f["min_matches"], min=0, step=1, format="%.0f",
-                  on_change=set_min_matches).props(typed).style("width:170px").tooltip(
-            "Players with fewer matches in the database are hidden. Lowering it can take a few seconds."
-        ).mark("min-matches")
-        with ui.row().classes("items-center gap-2 no-wrap"):
-            switch = ui.switch("Rating cutoff", value=f["rating_on"], on_change=set_rating_on).tooltip(
-                "Off by default. When on, only players with a current rating at or above the value are "
-                "shown (a higher number is weaker). Players without a known rating are hidden."
-            ).mark("rating-switch")
-            ui.number("Rating at least", value=f["min_rating"], min=1, max=10, step=0.1, format="%.2f",
-                      on_change=set_min_rating).props(typed).style("width:150px").bind_enabled_from(
-                switch, "value").mark("min-rating")
-        if groups:
-            ui.select({gid: g["name"] for gid, g in groups.items()}, value=f["group"], label="Group",
-                      clearable=True, on_change=set_group).props("outlined dense options-dense").style(
-                "width:220px").tooltip("Only the players of a group made on the Scouting page.").mark("group")
-        ui.select({"M": "Men", "F": "Women"}, value=f["gender"], label="Gender", clearable=True,
-                  on_change=set_gender).props("outlined dense options-dense").style("width:130px").mark("gender")
-        ui.input("Played since", value=f["since"] or "", on_change=set_since).props(
-            "outlined dense type=date clearable stack-label").style("width:170px").tooltip(
-            "Only players with a match on or after this day.").mark("since")
-        if c.me_id is not None:
-            ui.switch("Only my players", value=f["mine_only"], on_change=set_mine_only).tooltip(
-                "Everyone you played with or against, and the players you added with the star on their "
-                "Dashboard. Off: every player in the database.").mark("mine-only")
-        ui.switch("Only full histories", value=f["full_only"], on_change=set_full_only).tooltip(
-            "Only players whose own page was imported. For the others only the matches against or with "
-            "imported players are known, which is a biased sample.").mark("full-only")
+    # on a phone the controls fold away behind one button (they took 500 px before the table); on a wide
+    # screen they are always there and the button is not
+    with kit.phone_filters("Filters and columns"):
+        with ui.row().classes("items-center gap-4 w-full").style("flex-wrap:wrap"):
+            ui.number("Minimum matches", value=f["min_matches"], min=0, step=1, format="%.0f",
+                      on_change=set_min_matches).props(typed).style("width:170px").tooltip(
+                "Players with fewer matches in the database are hidden."
+            ).mark("min-matches")
+            with ui.row().classes("items-center gap-2 no-wrap"):
+                switch = ui.switch("Rating cutoff", value=f["rating_on"], on_change=set_rating_on).tooltip(
+                    "Off by default. When on, only players with a current rating at or above the value are "
+                    "shown (a higher number is weaker). Players without a known rating are hidden."
+                ).mark("rating-switch")
+                ui.number("Rating at least", value=f["min_rating"], min=1, max=10, step=0.1, format="%.2f",
+                          on_change=set_min_rating).props(typed).style("width:150px").bind_enabled_from(
+                    switch, "value").mark("min-rating")
+            if groups:
+                ui.select({gid: g["name"] for gid, g in groups.items()}, value=f["group"], label="Group",
+                          clearable=True, on_change=set_group).props("outlined dense options-dense").style(
+                    "width:220px").tooltip("Only the players of a group made on the Scouting page.").mark("group")
+            ui.select({"M": "Men", "F": "Women"}, value=f["gender"], label="Gender", clearable=True,
+                      on_change=set_gender).props("outlined dense options-dense").style("width:130px").mark("gender")
+            ui.input("Played since", value=f["since"] or "", on_change=set_since).props(
+                "outlined dense type=date clearable stack-label").style("width:170px").tooltip(
+                "Only players with a match on or after this day.").mark("since")
+            if c.me_id is not None:
+                ui.switch("Only my players", value=f["mine_only"], on_change=set_mine_only).tooltip(
+                    "Everyone you played with or against, and the players you added with the star on their "
+                    "Dashboard. Off: every player in the database.").mark("mine-only")
+            ui.switch("Only full histories", value=f["full_only"], on_change=set_full_only).tooltip(
+                "Only players whose own page was imported. For the others only the matches against or with "
+                "imported players are known, which is a biased sample.").mark("full-only")
 
-    # no tooltip here: on a phone it opens together with the list and covers the first options
-    ui.select({col: kit.col_label(col) for col in available}, value=f["cols"], label="Columns",
-              multiple=True, on_change=set_cols).props("outlined dense use-chips options-dense").classes(
-        "w-full")
+        # no tooltip here: on a phone it opens together with the list and covers the first options
+        ui.select({col: kit.col_label(col) for col in available}, value=f["cols"], label="Columns",
+                  multiple=True, on_change=set_cols).props("outlined dense use-chips options-dense").classes(
+            "w-full")
 
     result()

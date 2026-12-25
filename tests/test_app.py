@@ -115,6 +115,17 @@ async def test_leaderboard_cutoffs(filled_db, user: User):
     await user.should_see("2 of 100 players · at least 10 matches · my players")
 
 
+async def test_leaderboard_filters_fold_away_on_a_phone(filled_db, user: User):
+    """The stylesheet hides the panel on a phone until the button opens it; it is always in the page."""
+    await user.open("/leaderboard")
+    panel = next(e for e in user.find(kind=ui.element).elements if "ph-filters" in e.classes)
+    assert "ph-open" not in panel.classes
+    user.find(marker="filters-toggle").click()
+    assert "ph-open" in panel.classes
+    user.find(marker="filters-toggle").click()
+    assert "ph-open" not in panel.classes
+
+
 @pytest.fixture()
 def mixed_db(filled_db, history_page):
     """My page and Olaf's: Olaf's opponents never played me, so they are not my players."""
@@ -675,8 +686,7 @@ async def test_whatif_opens_with_the_players_in_the_url(filled_db, user: User):
 
 async def test_leaderboard_builds_many_players_in_the_background(filled_db, user: User, monkeypatch):
     """F12: a big build shows a note at once and the table when it is ready, also on the first load."""
-    from padel.pages import leaderboard
-    monkeypatch.setattr(leaderboard, "SLOW_BUILD_PLAYERS", 0)
+    monkeypatch.setattr(kit, "QUICK_BUILD_PLAYERS", 0)
     await user.open("/leaderboard")
     await user.should_see("2 of 100 players · at least 10 matches", retries=100)
 
@@ -715,8 +725,8 @@ async def test_dashboard_links_to_the_match_history(filled_db, user: User):
     assert link.props["href"] == metrics.HISTORY_PAGE_URL.format(id="003FAKE0000000XYZ")
 
 
-async def test_magnifying_glass_opens_a_players_dashboard(filled_db, user: User):
-    """On every page: search a player in the top bar and land on their dashboard."""
+async def test_magnifying_glass_opens_a_players_profile(filled_db, user: User):
+    """On every page: search a player in the top bar and land on their profile."""
     with db.session_scope(filled_db) as s:
         me = db.get_me_id(s)
     c = kit.ctx()
@@ -727,5 +737,113 @@ async def test_magnifying_glass_opens_a_players_dashboard(filled_db, user: User)
     search = user.find(marker="player-search").elements.pop()
     assert other in search.options.values()
     search.set_value(other_id)
-    await user.should_see(marker="player-name", retries=30)
-    assert user.find(marker="player-name").elements.pop().text == other
+    await user.should_see(marker="as-perspective", retries=30)
+    await user.should_see(other)
+
+
+def _tables(user: User) -> list[ui.table]:
+    return [e for e in user.find(kind=ui.table).elements if "ph-table" in e.classes]
+
+
+async def test_tables_are_lists_on_a_phone(filled_db, user: User):
+    """One table, drawn as a list below the phone width: the rows carry what a list row shows, a long
+    list starts short with a "Show all" button, and it can be sorted without a header."""
+    await user.open("/matches")
+    table = _tables(user)[0]
+    assert "Screen.width" in table.props[":grid"] and "item" in table.slots
+    row = table.rows[0]["_m"]
+    assert row["result"] in "WL" and [p["id"] is not None for p in row["players"]] == [True] * 3
+    assert "ph-cap-50" in table.classes                          # 58 matches: the first 50 on a phone
+    user.find(marker="phone-show-all").click()
+    assert "ph-cap-50" not in table.classes
+    calls = []
+    table.run_method = lambda name, *args: calls.append((name, *args))
+    next(iter(user.find(marker="phone-sort").elements)).set_value("gain")
+    assert calls[-1][1]["sortBy"] == "gain" and calls[-1][1]["descending"] is False     # biggest improvement first
+    user.find(marker="phone-sort-turn").click()
+    assert calls[-1][1]["descending"] is True
+
+    for url in ("/partners", "/opponents", "/time"):
+        await user.open(url)
+        lists = [t for t in _tables(user) if ":grid" in t.props]
+        assert lists and any(re.fullmatch(r"\d+ match(es)? · \d+-\d+ · \d+%", t.rows[0].get("_line", "")) for t in lists)
+
+
+def _emit(element, event: str, args) -> None:
+    """An event a cell or row sends from the browser."""
+    for listener in list(element._event_listeners.values()):
+        if listener.type == event:
+            listener.handler(type("E", (), {"args": args})())
+
+
+async def test_tap_a_match_opens_its_detail_and_saves_side_and_note(filled_db, user: User):
+    await user.open("/matches")
+    table = _tables(user)[0]
+    table.run_method = lambda *a, **k: None
+    row = table.rows[0]
+    with user:
+        _emit(table, "rowClick", [None, {"_mid": row["_mid"]}, None])
+    await user.should_see(marker="match-detail")
+    await user.should_see("How the change comes about")
+    await user.should_see("Official change")
+    await user.should_see("Before the match your team had an expected score of")
+    await user.should_see("My side and note")
+    next(iter(user.find(marker="match-side").elements)).set_value("R")
+    with db.session_scope(filled_db) as s:
+        a = s.get(db.MatchAnnotation, (row["_mid"], db.get_me_id(s)))
+        assert a.side == "R" and a.note is None and not a.exclude
+    ann = kit.ctx().annotations                                  # the kept data knows it, without a reload
+    assert ann.loc[ann["match_id"] == row["_mid"], "side"].iloc[0] == "R"
+    with pytest.raises(KeyError):
+        kit.set_annotation(row["_mid"], 1, exclude=True)         # that would change numbers
+
+
+async def test_match_detail_without_me_has_no_note(mixed_db, user: User):
+    """Someone else's match: the ratings and steps, but nothing of mine to fill in."""
+    c = kit.ctx()
+    raw = c.raw[~c.raw["walkover"]]
+    ids = raw[[f"{s}_id" for s in db.SLOTS]]
+    other = raw[~(ids == c.me_id).any(axis=1) & raw["t1p1_rating"].notna()].iloc[0]
+    await user.open(f"/matches?player={other['t1p1_id']}")
+    table = _tables(user)[0]
+    table.run_method = lambda *a, **k: None
+    with user:
+        _emit(table, "open", int(other["match_id"]))
+    await user.should_see(marker="match-detail")
+    await user.should_see("Before the match the team of")
+    await user.should_not_see("My side and note")
+
+
+async def test_player_profile(mixed_db, user: User):
+    """N2: a name opens the player's own page, which leaves alone whose matches the other pages show."""
+    c = kit.ctx()
+    mine = c.table(c.me_id)
+    partner = int(mine["partner_id"].mode().iloc[0])
+    against, together = metrics.head_to_head(mine, partner)
+    await user.open("/matches")
+    assert "/player?id=" in _tables(user)[0].slots["body-cell-partner"].template
+    await user.open(f"/player?id={partner}")
+    await user.should_see(c.name(partner))
+    await user.should_see("Current rating")
+    await user.should_see("With and against me")
+    await user.should_see(metrics.wl(together))
+    await user.should_see("Partners")
+    await user.should_see("only their matches with or against imported players")
+    await user.should_see(marker="my-player-star")
+    await user.should_see(marker="as-perspective")
+    await user.open("/")
+    assert next(iter(user.find(marker="player-name").elements)).text == c.name(c.me_id)     # still me
+
+    stranger = next(p for p in c.player_labels() if p not in c.mine)
+    await user.open(f"/player?id={stranger}")
+    await user.should_see(marker="no-head-to-head")
+    await user.open("/player")                                  # without an id: me, and nothing about me v me
+    await user.should_see(c.name(c.me_id))
+    await user.should_not_see("With and against me")
+    await user.open("/player?id=999999")
+    await user.should_see("no matches in the database")
+
+
+async def test_player_profile_without_data(empty_db, user: User):
+    await user.open("/player")
+    await user.should_see("No matches yet")

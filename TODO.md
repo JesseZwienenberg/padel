@@ -1,29 +1,21 @@
 # TODO / known issues
 
-The app is online (Cloud Run + Neon, behind Google sign-in); see README. `REVIEW.md` and
-`OVERNIGHT.md` on the `review` branch hold the November 2026 review and what was built from it.
+The app is online (Cloud Run + Neon, behind Google sign-in); see README. The ideas of the November 2026
+review are built, except importing a whole folder (N3), which turned out not to be needed.
 
-## Open from the review
+## Open
 
-- **Leaderboard speed (F12).** Building all ~1,000 players takes about 14 s. It now runs in a worker
-  thread with a note, but the real fix is one pass over a long table for all players instead of a
-  `player_table` + `player_summary` per player (about 14 ms each, twice).
-- **Leaderboard controls on a phone.** The cutoffs and filters take about 500 px before the table;
-  fold them into one "Filters" panel on narrow screens.
-- **Match detail (A4).** Tap a match row for the four players' ratings before and after, the formula's
-  steps, other margins, and the side and note fields in place.
-- **Player profile page (N2).** A name now links to that player's Dashboard, which works as a profile;
-  a page of its own could add their partners and a head-to-head block.
-- **Head-to-head matrix (N4), pair leaderboard (N5), records for everyone (A7), season review (N6).**
-- **Import a folder (N3).** Local only (Windows): read every `.html` in a chosen folder. Not built
-  because it could not be tested in the build environment.
-- **The phone match list** (`kit.match_table`) shows at most 150 matches and has no header to sort on;
-  it follows the chosen view. Partners / Opponents / Time tables still scroll sideways on a phone.
-- **Browser-level tests.** The page tests run no JavaScript, so table slots (player links, the
-  leaderboard's name cell) and layouts are only checked by hand in a headless browser.
+- **Browser-level tests.** The page tests run no JavaScript, so table slots (player links, the leaderboard's
+  name cell, the list rows on a phone) and layouts are only checked by hand in a headless browser.
+- **Some wide tables still scroll sideways on a phone**: the Leaderboard and its views (on purpose: the names
+  stay in view), Compare's common opponents, the tables on Scouting, Data checks and "By side" on Stats.
+  `kit.stat_table` would turn the last ones into lists.
 
 ## Known limits
 
+- **Records for everyone and the pair leaderboard** count the matches in the database. Of a player without an
+  own imported page only the matches with or against imported players are there, so a streak or a total of theirs
+  can be wrong; both views say so or can be cut to a group.
 - **Two matches between the same two pairs on one day with the same score** share a de-duplication
   key and are stored once (the key is date + players + score; the page has no match id).
 - **Dateless matches** get the date of the nearest dated match of the same event. A dateless match of

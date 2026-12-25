@@ -35,7 +35,7 @@ def _body(c: kit.Ctx, pid: int, t) -> None:
     # where this player stands on each number among the leaderboard's players (only over all seasons:
     # the leaderboard has no season filter, so with seasons picked the numbers would not match)
     ranks = {}
-    if len(t) == len(c.table(pid)) and c.leaderboard_to_build(metrics.LEADERBOARD_MIN_MATCHES) <= 150:
+    if len(t) == len(c.table(pid)) and c.leaderboard_to_build(metrics.LEADERBOARD_MIN_MATCHES) <= kit.QUICK_BUILD_PLAYERS:
         board = metrics.filter_leaderboard(c.leaderboard(metrics.LEADERBOARD_MIN_MATCHES))
         ranks = metrics.stat_ranks(board, pid)
         if ranks:

@@ -30,7 +30,7 @@ def render() -> None:
         body()
 
 
-def _key_stats(tables: dict) -> None:
+def key_stats(tables: dict) -> None:
     """Key stats side by side: numbers right-aligned in the number font, rating changes coloured like
     everywhere else, and a dot on the better value of each line."""
     rows = metrics.compare_rows(tables)
@@ -96,7 +96,7 @@ def _body(c: kit.Ctx, pid: int, t) -> None:
         kit.plot(kit.compare_chart(tables))
 
         theme.heading("Key stats")
-        _key_stats(tables)
+        key_stats(tables)
 
         theme.heading("Common opponents")
         common = metrics.common_opponents(tables, exclude_ids={pid, *chosen})

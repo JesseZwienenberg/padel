@@ -221,3 +221,66 @@ def test_leaderboard_gender_and_recency_filters(sample_board):
     recent = metrics.filter_leaderboard(board, 1, played_since=cut)
     assert 0 < len(recent) < len(board) and (recent["last_played"] >= cut).all()
     assert len(metrics.filter_leaderboard(board, 1, played_since=str(cut.date()))) == len(recent)
+
+
+@pytest.fixture()
+def many_pages(page, retired_page, late_round_page, no_date_page, history_page, db_url):
+    """(raw, players, orders, annotations) with every made-up page imported: full and partial histories,
+    a late league round, retirements, matches without a list order, one note and one excluded match."""
+    with db.session_scope(db_url) as s:
+        for i, p in enumerate((page, retired_page, late_round_page, no_date_page, history_page)):
+            res = importer.import_page(s, copy.deepcopy(p), f"{i}.html")
+        mids = list(db.load_orders(s)[res.owner_player_id])
+        db.upsert_annotation(s, mids[0], res.owner_player_id, side="L", note="wind")
+        db.upsert_annotation(s, mids[1], res.owner_player_id, exclude=True)
+        return db.load_matches_df(s), db.load_players_df(s), db.load_orders(s), db.load_annotations_df(s)
+
+
+def test_everybodys_tables_in_one_pass_equal_the_player_tables(many_pages):
+    """F12: the long table behind the leaderboard holds exactly what the other pages show per player."""
+    raw, _, orders, ann = many_pages
+    kw = dict(c=(1.6, 1.4, 1.6), annotations=ann, drop_excluded=True)
+    long = metrics.match_tables(raw, orders=orders, **kw)
+    text = {"rated_as": "", "side": "", "note": ""}         # empty text is None or NaN
+    for pid, part in long.groupby("player_id"):
+        one = metrics.player_table(raw, pid, orders=orders.get(pid), **kw)
+        pd.testing.assert_frame_equal(part.drop(columns="player_id").reset_index(drop=True).astype(
+            {k: object for k in text}).fillna(text), one.astype({k: object for k in text}).fillna(text),
+            check_dtype=False)
+    some = set(long["player_id"].unique()[:7])
+    few = metrics.match_tables(raw, orders=orders, only=some, **kw)
+    assert set(few["player_id"]) == some
+    assert len(few) == int(long["player_id"].isin(some).sum())
+
+
+def test_the_numbers_of_all_players_at_once_equal_those_of_one(many_pages):
+    """F12: `summaries` does for everybody what the functions behind the other pages do for one table."""
+    raw, _, orders, ann = many_pages
+    long = metrics.match_tables(raw, orders=orders, annotations=ann, c=(1.6, 1.4, 1.6))
+    board = metrics.summaries(long)
+    assert set(board.index) == set(long["player_id"])
+    for pid, t in long.groupby("player_id"):
+        row, g, s = board.loc[pid], metrics.group_stats(t.assign(_all=0), "_all").iloc[0], metrics.streaks(t)
+        same = lambda got, want: got == pytest.approx(want if want is not None else float("nan"), nan_ok=True)
+        for col in ("matches", "wins", "losses", "win_pct", "net_gain", "total_performance", "avg_performance",
+                    "avg_partner_rating", "avg_team_avg", "avg_opp_avg", "avg_expected", "avg_game_diff",
+                    "games_won_pct", "player_perf_rating", "team_perf_rating"):
+            assert same(row[col], g[col]), (pid, col)
+        for col, want in metrics.performance_offsets(t).items():
+            assert same(row[col], want), (pid, col)
+        assert same(row["perf_rating"], metrics.period_performance(t))
+        assert same(row["consistency"], metrics.consistency(t))
+        assert same(row["wins_above_expected"], metrics.wins_above_expected(t))
+        assert row["current_streak"] == (s["current_win"] or -s["current_loss"])
+        assert row["longest_win_streak"] == s["longest_win"]
+        assert same(row["last10_win_pct"], 100 * t.tail(10)["won"].mean())
+        assert row["opponents_n"] == pd.concat([t["opp1_id"], t["opp2_id"]]).nunique()
+        assert row["days_played"] == t["date"].dt.normalize().nunique()
+
+
+def test_same_day_matches_follow_the_rating_chain():
+    """Without a list order the matches of one day go where each starts at the rating the last one left."""
+    t = pd.DataFrame({"season": "2025 - 2026", "seq": float("nan"), "date": pd.Timestamp("2026-01-10"),
+                      "match_id": [1, 2, 3], "own_rating": [5.8, 6.0, 5.9], "rating_after": [5.7, 5.9, 5.8]})
+    out = metrics.sort_chronological(t)
+    assert list(out["match_id"]) == [2, 3, 1] and list(out["match_no"]) == [1, 2, 3]
