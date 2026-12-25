@@ -51,7 +51,9 @@ def _body(c: kit.Ctx, pid: int, t) -> None:
                          f"a win chance of about {1 - even:.0%} to {even:.0%}. 'Perf.' is the performance per match, "
                          "which takes the strength of both teams into account: negative (green) is better than "
                          "expected.",
-        "By situation": "Three comparisons, two tiles each. 'Perf.' as above."}
+        "By situation": "Three comparisons, two tiles each. 'Perf.' as above.",
+        "By round": "Tournament matches by the round the KNLTB page gives, and the leagues.",
+        "By category": "As the name of the draw says."}
     for section in dict.fromkeys(i["section"] for i in items):
         theme.heading(section, captions.get(section))
         with theme.grid():

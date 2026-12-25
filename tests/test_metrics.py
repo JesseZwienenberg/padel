@@ -292,6 +292,7 @@ def test_stats_page_values(sample_table):
     items = metrics.stats(t)
     assert [s for s in dict.fromkeys(i["section"] for i in items)] == [
         "Opponents", "Partners", "Your team", "Your rating", "Results", "By rating gap", "By situation",
+        "By round", "By category",
         "Rating changes", "Performance", "Activity"]
     by = {i["stat"]: i for i in items}
     assert len(by) == len(items)                                    # every stat once

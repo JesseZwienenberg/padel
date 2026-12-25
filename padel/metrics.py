@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 from padel import rating
+from padel.genders import draw_category
 from padel.parser import season_start_year
 
 DEFAULT_FORMULA_FROM = "2025 - 2026"
@@ -443,6 +444,56 @@ def match_detail(raw: pd.DataFrame, match_id: int, player_id: int, c: rating.Gen
                       + (". It differs from the formula" if out["check"] else ""), "gain": -rc + 0.0})
     out["steps"] = steps
     return out
+
+
+# ------------------------------------------------------------------ where a match was: stage, category, club, length
+
+STAGE_GROUP, STAGE_LEAGUE, STAGE_UNKNOWN = "Group", "League", "Round not known"
+# The knock-out rounds, earliest first; the furthest one says how far a player got in a tournament.
+KNOCKOUT = ["Last 64", "Last 32", "Last 16", "Quarter-final", "Semi-final", "Final"]
+STAGES = [STAGE_GROUP, *KNOCKOUT, STAGE_LEAGUE, STAGE_UNKNOWN]
+_STAGE_WORDS = [(re.compile(r"kwart\s*finale|quarter", re.I), "Quarter-final"),
+                (re.compile(r"hal(?:ve|f)\s*finale|semi", re.I), "Semi-final"),
+                (re.compile(r"^\s*finale?\s*$", re.I), "Final")]
+_ROUND_OF = re.compile(r"(?:ronde van|laatste|round of|last)\s*(\d+)", re.I)
+_GROUP_ROUND = re.compile(r"^\s*(?:ronde|round)\s*\d+\s*$", re.I)
+_GROUP_DRAW = re.compile(r"\bgroep\b|\bpoule\b|\s-\s*[HDG]?D\d+\s+[A-Z]\s*$", re.I)
+
+
+def match_stage(draw: str | None, round_name: str | None, event_type: str | None) -> str:
+    """The stage of a match, one of STAGES. The knock-out rounds have names of their own ("Kwartfinale",
+    "Ronde van 16"); a numbered round ("Ronde 2") is one of a group, where everyone plays everyone. The new
+    match history page often gives no round at all: STAGE_UNKNOWN, never a guess."""
+    if event_type == "league":
+        return STAGE_LEAGUE
+    text = round_name or ""
+    for rx, stage in _STAGE_WORDS:
+        if rx.search(text):
+            return stage
+    if (m := _ROUND_OF.search(text)) is not None:
+        return {64: "Last 64", 32: "Last 32", 16: "Last 16", 8: "Quarter-final", 4: "Semi-final",
+                2: "Final"}.get(int(m.group(1)), STAGE_UNKNOWN)
+    if _GROUP_ROUND.match(text) or _GROUP_DRAW.search(draw or ""):
+        return STAGE_GROUP
+    return STAGE_UNKNOWN
+
+
+CATEGORY_NAMES = {"M": "Men's", "F": "Women's", "X": "Mixed", None: "Open or not known"}
+_CLASS = re.compile(r"(?<![A-Za-z\d])([HDG]D)\s?(\d{1,2})(?!\d)")
+
+
+def match_category(draw: str | None, event: str | None) -> str:
+    """Men's, women's or mixed, as the draw (else the event) says."""
+    return CATEGORY_NAMES[draw_category(draw, event)]
+
+
+def match_class(draw: str | None) -> str:
+    """The category of a tournament the way players say it: "HD5" for "Padel HD5 - Groep E". Else the draw
+    itself without "Padel" and the group; "" when there is none."""
+    m = _CLASS.search(draw or "")
+    if m:
+        return f"{m.group(1)}{int(m.group(2))}"
+    return re.sub(r"^\s*padel\s+|\s+-\s+groep\b.*$", "", draw or "", flags=re.I).strip()
 
 
 # ------------------------------------------------------------------ simple summaries
@@ -1056,6 +1107,25 @@ def stats(df: pd.DataFrame, history: pd.DataFrame | None = None) -> list[dict]:
     add_split("Uneven pairs", apart >= UNEVEN_PAIR_GAP - 1e-9,
               help=f"One strong and one weaker opponent: rated {UNEVEN_PAIR_GAP:g} or more apart. The rating "
                    "formula only looks at their average.")
+
+    section = "By round"
+    stage = pd.Series([match_stage(*x) for x in zip(df["draw"], df["round"], df["event_type"])], index=df.index)
+    add_split("Group matches", stage == STAGE_GROUP, help="'Ronde 1, 2, …' on the KNLTB page: everyone plays everyone.")
+    add_split("Knock-out matches", stage.isin(KNOCKOUT), help="From the last 64 to the final.")
+    add_split("Semi-finals and finals", stage.isin(["Semi-final", "Final"]))
+    finals = df[stage == "Final"]
+    add("Finals", wl(finals) if len(finals) else "–", "won - lost" if len(finals) else "none played yet")
+    add_split("League matches", stage == STAGE_LEAGUE)
+    if (stage == STAGE_UNKNOWN).any():
+        add_split("Round not known", stage == STAGE_UNKNOWN,
+                  help="Tournament matches of which the KNLTB page gave no round, so they are in none of the others.")
+
+    section = "By category"
+    category = pd.Series([match_category(*x) for x in zip(df["draw"], df["event"])], index=df.index)
+    for name in CATEGORY_NAMES.values():
+        if (category == name).any():
+            add_split(name, category == name, help="Open categories, and leagues whose page names no category."
+                      if name == CATEGORY_NAMES[None] else None)
 
     section = "Rating changes"
     g = df["gain"].dropna()

@@ -9,7 +9,7 @@ from sqlalchemy import create_engine, inspect, text
 from padel import backup, db
 from padel import ui as kit
 from padel.core import db as core_db
-from tests.test_migrate_to_cloud import mtc, snapshot, source, target  # noqa: F401 - fixtures
+from test_migrate_to_cloud import mtc, snapshot, source, target  # noqa: F401 - fixtures
 
 
 def _file(tmp_path, url) -> str:
