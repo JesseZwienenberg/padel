@@ -2016,6 +2016,25 @@ def latest_news(raw: pd.DataFrame, after=None) -> dict | None:
     return {"first": first, "last": last, "ids": set(raw.loc[at >= first, "match_id"].astype(int))}
 
 
+def old_news(raw: pd.DataFrame, imports: pd.DataFrame, orders: dict, found: dict) -> set[int]:
+    """Of the matches of `latest_news`: the ones that say nothing new about how players moved. Those are on the
+    pages of players imported for the first time only, and were played before the import before this one: their
+    history came in now, but it happened long ago. (A match of someone imported before is news at any age.)"""
+    if imports is None or imports.empty:
+        return set()
+    at = pd.to_datetime(imports["imported_at"])
+    if not (at < found["first"]).any():
+        return set()            # the first import of all
+    since = at[at < found["first"]].max().normalize()
+    first = at.groupby(imports["owner_player_id"]).min()
+    new = {int(p) for p in first.index[first >= found["first"]]}
+    listed, elsewhere = set(), set()
+    for pid, matches in (orders or {}).items():
+        (listed if pid in new else elsewhere).update(matches)
+    before = set(raw.loc[pd.to_datetime(raw["date"]) < since, "match_id"].astype(int))
+    return (set(found["ids"]) & listed & before) - elsewhere
+
+
 def _last_rating(t: pd.DataFrame) -> float | None:
     after = t["rating_after"].dropna()
     return float(after.iloc[-1]) if len(after) else None
