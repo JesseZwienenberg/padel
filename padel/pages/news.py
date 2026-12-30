@@ -40,7 +40,12 @@ def card(c: kit.Ctx) -> None:
                 "padding:4px 14px;white-space:nowrap;flex:none").mark("news-seen")
         if len(own):
             _mine(c, mine)
-        kit.with_tables(c, lambda t: _others(c, metrics.players_news(t, found["ids"], set(c.mine), c.me_id), bool(len(own))))
+        old = metrics.old_news(c.raw, c.imports, c.orders, found)
+        if old:
+            ui.label(f"{len(old)} are older matches of players you imported for the first time. They do not count "
+                     "below for who moved or passed whom.").classes("ph-muted text-sm").mark("news-old")
+        kit.with_tables(c, lambda t: _others(c, metrics.players_news(t, found["ids"] - old, set(c.mine), c.me_id),
+                                             bool(len(own))))
         ui.separator().style("opacity:.15")
 
 

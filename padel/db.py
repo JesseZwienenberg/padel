@@ -275,6 +275,35 @@ def set_player_added(session: Session, player_id: int, added: bool) -> None:
     set_json_setting(session, ADDED_PLAYERS_KEY, sorted(ids))
 
 
+EMPTY_HISTORY_KEY = "collect_empty"
+
+
+def get_empty_histories(session: Session) -> dict[int, date]:
+    """{player id: the day}: players whose match history was read and had no matches. Nothing is stored of such a
+    player, so without this "More players" would offer them again every time."""
+    value = get_json_setting(session, EMPTY_HISTORY_KEY, {})
+    out = {}
+    for pid, day in (value.items() if isinstance(value, dict) else ()):
+        try:
+            out[int(pid)] = date.fromisoformat(day)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def add_empty_histories(session: Session, found: list[tuple[str | None, str]], today: date) -> None:
+    """Remember the players (profile id, name) of `parser.players_without_matches`: by profile id, else the one
+    stored player of that name without a link. Someone who is not stored is left alone."""
+    kept = get_empty_histories(session)
+    for profile_id, name in found:
+        rows = session.execute(select(Player.id).where(Player.profile_id == profile_id)).scalars().all() if profile_id else []
+        rows = rows or session.execute(select(Player.id).where(
+            Player.name == name, Player.profile_id.is_(None))).scalars().all()
+        if len(rows) == 1:
+            kept[rows[0]] = today
+    set_json_setting(session, EMPTY_HISTORY_KEY, {str(pid): day.isoformat() for pid, day in kept.items()})
+
+
 _GENDER_KEYS = {"c1": "gender_constant", "c2": "gender_constant_2", "c3": "gender_constant_3"}
 
 

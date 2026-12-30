@@ -201,6 +201,10 @@
       out.push(`<section class="padel-app-season" data-season="${attr(label)}" data-url="${attr(url)}"`
         + (read.partial ? ' data-partial="1"' : '') + `>${snapshot(doc, read.found)}</section>`);
     }
+    // a player without any season: an empty section says that they were read and have no matches
+    if (!labels.length && !aim && !s.signature()) {
+      out.push(`<section class="padel-app-season" data-season="" data-url="${attr(url)}">${snapshot(doc, [])}</section>`);
+    }
     if (doc === document && start && s.activeSeason() !== start) {          // leave the page as it was
       const b = s.seasonButtons().find(x => x.textContent.trim() === start);
       if (b) b.click();

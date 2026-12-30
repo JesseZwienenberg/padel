@@ -308,6 +308,18 @@ loader in `db.py` → use it.
   its places from 0. More than `MANY_FILES` seasons in one upload: the checks are made in a worker thread
   and kept with the file (`_check`), a line sums them up, and a preview's details are only built when it is
   opened.
+- **My players who were never imported** (`metrics.never_imported` = `c.mine` minus the players in `c.seasons`, minus
+  me; `new_players_job`, mode "new", in the shape of `group_job`): starred first, then most met. A player without a
+  link is only in `find` when `stored_bridges` knows from the stored matches on whose page to look (`via`, at most
+  `STORED_BRIDGES` each, never your own page): anyone else in `find` would start the wider search. A player whose
+  history is empty brings no season, so the upload remembers them (`parser.players_without_matches` →
+  `db.add_empty_histories`, a settings row, `EMPTY_HISTORY_DAYS`). For that the script writes a section with an empty
+  `data-season` when the page has no seasons at all; a bookmark from before that only reports players whose page does
+  list (empty) seasons.
+- **Old matches are not news about others**: `metrics.old_news` takes the matches that are only on the pages of players
+  imported for the first time, and were played before the previous import, out of what `players_news` gets.
+- **`parser.parse_file` cuts the file up as text** and parses one season at a time. Never parse the whole file: 60
+  players of 3 seasons took 350 MB that way (now about 50), and the server has 1 GiB.
 - **The Dashboard is not the match history.** profiel.knltb.nl opens on `/dashboard`, which shows only the
   latest three matches and links to the full list ("Alle wedstrijden": `/wedstrijdgeschiedenis?sport=Padel`;
   another player's is `/profiel/<id>/wedstrijdgeschiedenis`). Started anywhere else, the script offers a

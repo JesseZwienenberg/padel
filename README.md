@@ -136,6 +136,14 @@ for the browser console on a PC. The app itself still never contacts the KNLTB s
 - *Update my players*: new matches of everyone you imported before. You first, then the players who are most
   often in your matches. Of each player only the pages that can hold new matches are read: the newest season
   from the top down to the last match the app has, and seasons the app does not have yet.
+- *Starred players I never imported* and *Everyone I played with or against, never imported* (starred players
+  included): the players *Update my players* skips, because their own match history was never brought in. Every
+  season of each is read, the starred players first and then the ones you met most, so you can stop at any moment
+  and have the most useful part. After importing that, start again for the rest. "Only players I met at least …
+  times" shortens the second list; starred players are always read. A player without a known profile link is looked
+  for on the pages of up to three players they played last. Someone whose match history turns out to be empty is
+  left out for 30 days. From then on these players are part of *Update my players*, so those runs take longer. "What's new" does
+  not count their old matches for who moved or passed whom.
 - *A group* from Scouting (its page has a button that chooses the group for you): every player of the group.
   A player whose profile link the app does not know yet (a tournament page does not give it, and
   profiel.knltb.nl has no search: a link is only found next to a name in someone's match history) is read as

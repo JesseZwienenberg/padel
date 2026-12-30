@@ -58,6 +58,9 @@ review are built, except importing a whole folder (N3), which turned out not to 
   watched yet. A group player is found by name on profiel.knltb.nl: two people of one name can be mixed up. The wider
   search (partners and opponents, at most 40, newest two seasons) can still miss someone who only played
   people outside that circle, or only in older seasons.
+- **Players never imported** (More players): only run against a stand-in so far. Not known: what the match history of
+  someone without padel matches looks like on the real site (the app takes "no matches and no count" as empty), and
+  how long a run over dozens of players with all their seasons takes there.
 - **Match history page (profiel.knltb.nl)**: seen as another player's page, the author's own (page 1 of 2)
   and, live in the browser, three seasons (6, 24, 12 matches) through the browser script. Not seen
   yet: a retirement (the team that gave up is taken to be the losing one), league team names (not on

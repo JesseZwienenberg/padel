@@ -9,6 +9,7 @@ from nicegui import run, ui
 from padel import browser, db, importer, metrics, parser
 from padel import ui as kit
 from padel.core import theme
+from padel.pages.import_data import COLLECT_PREFS
 
 PLAYER_COLS = ["player", "rating_now", "rating_date", "history", "matches", "win_pct", "last10_win_pct",
                "form_rating", "form_offset", "vs_me", "with_me"]
@@ -233,7 +234,7 @@ def _collect_help(gid: int) -> None:
     """How to bring in the match histories of the whole group with the browser script; the button makes
     this group the choice on the page that script opens (`import_data._collect`) and opens the KNLTB site."""
     def choose() -> None:
-        kit.save_prefs("collect", {**kit.load_prefs("collect", {"what": "update", "days": 4}), "what": f"group:{gid}"})
+        kit.save_prefs("collect", {**kit.load_prefs("collect", COLLECT_PREFS), "what": f"group:{gid}"})
         ui.navigate.to(metrics.OWN_DASHBOARD_URL, new_tab=True)
 
     with ui.expansion("Import the matches of this whole group", icon="bookmark").classes("w-full ph-card").mark(
