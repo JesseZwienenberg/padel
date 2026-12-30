@@ -970,14 +970,17 @@ def parse_file(html: str | bytes) -> list[ParsedPage]:
     if not EXPORT_MARKER.search(raw):
         return [parse_page(raw)]
     head = raw[:raw.find("<body")] if "<body" in raw else ""      # the page's address is in there
-    sections = _soup(raw).select("section.padel-app-season")
-    if not sections:
+    # cut up as text, one season in memory at a time: a file with 60 players whole took 350 MB
+    starts = list(_SECTION_RE.finditer(raw))
+    if not starts:
         page = ParsedPage(kind="page", layout="history")
         page.errors.append("This file from the browser script holds no seasons. Run the script again on the "
                            "match history page.")
         return [page]
     pages = []
-    for sec in sections:
+    for i, start in enumerate(starts):
+        sec = _soup(start.group(0)).section
+        html_of = raw[start.start():starts[i + 1].start() if i + 1 < len(starts) else len(raw)]
         # a file with several players has each season's own address on its section; "partial": only the
         # newest pages of the season were read, because the rest is already imported
         url = sec.get("data-url") or ""
@@ -992,6 +995,7 @@ def parse_file(html: str | bytes) -> list[ParsedPage]:
 EXPORT_HEAD = ('<!-- saved from url={url} --><html><head><meta charset="utf-8">'
                '<meta name="padel-app-export" content="1"></head>')
 _SECTION_URL_RE = re.compile(r"https://profiel\.knltb\.nl/[A-Za-z0-9/_?=&.%-]*$")
+_SECTION_RE = re.compile(r'<section\b[^>]*\bclass="padel-app-season"[^>]*>', re.I)
 _EXPORT_NOTE_RE = re.compile(r'<meta[^>]+name="padel-app-note"[^>]+content="([^"]*)"', re.I)
 
 
