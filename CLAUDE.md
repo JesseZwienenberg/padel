@@ -1,8 +1,8 @@
 # CLAUDE.md: working on padel
 
 A personal NiceGUI app that analyses KNLTB padel ratings from saved MijnKNLTB pages. One user
-(Jesse), Windows + PyCharm locally, later hosted with Postgres (Neon). Sibling apps: `hub`
-(launcher) and `nutrition`; keep the three consistent. README.md has the user-facing story,
+(Jesse), who uses it online, mostly on an Android phone; Windows + PyCharm locally,
+hosted with Postgres (Neon). Sibling apps: `hub` (launcher) and `nutrition`; keep the three consistent. README.md has the user-facing story,
 SPEC.md the original feature spec (§5 columns, §6 pages), TODO.md the known gaps.
 
 ## Folder map
@@ -114,7 +114,9 @@ through the `db_url` fixture.
   for text, never `f"{gain:+.4f}"`.
 - Jesse's house style: package folder, `pyproject.toml` + `pip install -e .`, `run.bat`,
   `python -m padel.main`, data in git-ignored `data/`, README written for Windows/PyCharm.
-- Work on a branch and open a PR; Jesse merges after testing locally.
+- Work on a branch and open a PR. Jesse does not build or test on his PC at the moment: he asks for the merge
+  in the chat and tries the change in the online app. A session cannot open that app (it is behind his Google
+  sign-in), so test in a browser before the merge and say what to look at after the deploy.
 
 ## Add a migration
 
@@ -224,7 +226,8 @@ loader in `db.py` → use it.
 - **Buttons with a custom colour** need `color=None`, otherwise Quasar's primary colour wins.
 - **`app.storage.user`** (remembered player / seasons) needs the `storage_secret` passed in
   `main.py`; it only exists inside a page request.
-- **NiceGUI versions.** Tested on 3.15 and 4.0. Uploads use the 3.x+ API (`e.file.read()`).
+- **NiceGUI versions.** Tested on 3.15 and 4.x. Uploads use the 3.x+ API (`e.file.read()`). On 3.15
+  `test_hub_button_opens_the_hub_url` fails (on `main` too); it passes on 4.x.
 - **User-fixture tests run no JavaScript.** They see labels and values, not table cells; assert
   on labels (or `.mark()` an element). Things done in a worker thread need `retries=`.
 - **`db.get_engine(url)` caches engines per URL** and migrates on first use; tests that need a
@@ -238,6 +241,7 @@ loader in `db.py` → use it.
   or ratings in tests, docs, commit messages or pull requests either.
 - **Merging to `main` deploys.** The workflow puts every merge online (after the tests pass, on
   SQLite and Postgres). Work on a branch; a pull request only runs the tests.
+- **The repository must keep the name `padel`.** Google Cloud only lets a repository of that name deploy the app.
 - **Online, the server's disk is temporary.** Each Cloud Run start begins from the image, so
   nothing written to disk survives a restart; keep what matters in the database. That includes
   `app.storage.user` (the remembered player and seasons): online it lives in the container's
@@ -303,6 +307,8 @@ loader in `db.py` → use it.
   The file has one `<section>` per player and season with its own `data-url` (`parser.parse_file`), and a
   `padel-app-note` meta the Import page shows (`parser.export_note`). `padelAppOptions.job` starts a job
   without the app (console, tests).
+- **The KNLTB tab must stay on screen during a run**: a phone pauses a hidden tab, and three failed players in a
+  row end the run. After "Send to padel app", stay until the Import button is there; after tapping it you can leave.
 - **A partly read season** (`ParsedPage.partial`) is no "short page": the match count is info, no "Import
   anyway". Its matches continue the stored list order of the season (`importer._order_shift`); never store
   its places from 0. More than `MANY_FILES` seasons in one upload: the checks are made in a worker thread

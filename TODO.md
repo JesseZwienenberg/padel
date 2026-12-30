@@ -40,7 +40,7 @@ review are built, except importing a whole folder (N3), which turned out not to 
   on the page of a finished one), the knock-out draw is not.
 - **The category run on MijnKNLTB** was built against the real pages (their markup was looked at in the
   browser, and four players' profiles were read the same way in 6 seconds) and tested end to end against a
-  stand-in; a whole run of the finished bookmark on the real site has not been watched yet. On
+  stand-in; a whole run on the real site worked (22 December 2026). On
   profiel.knltb.nl the targeted look still finds the missing player by name: a name written otherwise there
   than on MijnKNLTB is not found that way (the match's date and the others in it could tell).
 - **The win-chance slope** (1.65) is a one-parameter fit on one region's results; refit it on Data
@@ -54,18 +54,16 @@ review are built, except importing a whole folder (N3), which turned out not to 
 
 - **More players in one run** was tested against a stand-in for profiel.knltb.nl (several players, seasons,
   pages, a stop halfway) and, for the one thing that could not be faked, on the real site: a match history
-  opened inside another page of the site loads and can be read. A whole run on the real site has not been
-  watched yet. A group player is found by name on profiel.knltb.nl: two people of one name can be mixed up. The wider
-  search (partners and opponents, at most 40, newest two seasons) can still miss someone who only played
+  opened inside another page of the site loads and can be read. A whole group run on the real site worked
+  (22 December 2026): everyone was imported except two players without matches. A group player
+  is found by name on profiel.knltb.nl: two people of one name can be mixed up. The wider search (partners and opponents, at most 40, newest two seasons) can still miss someone who only played
   people outside that circle, or only in older seasons.
 - **Match history page (profiel.knltb.nl)**: seen as another player's page, the author's own (page 1 of 2)
   and, live in the browser, three seasons (6, 24, 12 matches) through the browser script. Not seen
   yet: a retirement (the team that gave up is taken to be the losing one), league team names (not on
-  the page). A file from the browser script has not yet gone through the app end to end on real data
-  (the tests build one from the saved pages); check the first one.
-- **The bookmark on a phone and "Send to padel app"** were built against a replica of the page at phone size
-  in Chrome, not yet tried on a real Android phone, on the live site or through Google's sign-in (a page
-  that moves to another site and back works in the replica). If the app's Import page keeps waiting, the
+  the page).
+- **The bookmark on a phone and "Send to padel app"** work on a real Android phone in Chrome, with the live
+  site and the online app. If the app's Import page keeps waiting, the
   site cuts the link between the two tabs: use "Download file".
 - **The browser script depends on the page's markup** (card and button selectors, see CLAUDE.md). If
   the site changes, it stops with a message in the corner of the page; fix the selectors in
