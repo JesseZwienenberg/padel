@@ -114,9 +114,10 @@ through the `db_url` fixture.
   for text, never `f"{gain:+.4f}"`.
 - Jesse's house style: package folder, `pyproject.toml` + `pip install -e .`, `run.bat`,
   `python -m padel.main`, data in git-ignored `data/`, README written for Windows/PyCharm.
-- Work on a branch and open a PR. Jesse does not build or test on his PC at the moment: he asks for the merge
-  in the chat and tries the change in the online app. A session cannot open that app (it is behind his Google
-  sign-in), so test in a browser before the merge and say what to look at after the deploy.
+- Work on a branch and open a PR. A session may merge it when it is right, without asking (Jesse, 30 December
+  2026): checked in a browser, unchanged since, checks green; then follow the deploy to the end. Jesse does not
+  build or test on his PC at the moment but tries changes in the online app. A session cannot open that app (it
+  is behind his Google sign-in), so say what to look at after the deploy.
 
 ## Add a migration
 
