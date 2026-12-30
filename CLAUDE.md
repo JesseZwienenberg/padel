@@ -313,8 +313,10 @@ loader in `db.py` → use it.
 - **A partly read season** (`ParsedPage.partial`) is no "short page": the match count is info, no "Import
   anyway". Its matches continue the stored list order of the season (`importer._order_shift`); never store
   its places from 0. More than `MANY_FILES` seasons in one upload: the checks are made in a worker thread
-  and kept with the file (`_check`), a line sums them up, and a preview's details are only built when it is
-  opened.
+  and kept with the file (`_check`), a line sums them up with the Import button right below it, and the season lines are folded
+  away under the button (`_needs_answer`: only those with something to tick, fill in or fix stay in sight). Never
+  put a list that grows with the number of players above that button. A preview's details are only built when it
+  is opened.
 - **My players who were never imported** (`metrics.never_imported` = `c.mine` minus the players in `c.seasons`, minus
   me; `new_players_job`, mode "new", in the shape of `group_job`): starred first, then most met. A player without a
   link is only in `find` when `stored_bridges` knows from the stored matches on whose page to look (`via`, at most

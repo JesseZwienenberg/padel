@@ -660,14 +660,43 @@ async def test_file_with_many_seasons_is_summed_up(empty_db, user: User, history
     await user.open("/import")
     upload = next(iter(user.find(kind=ui.upload).elements))
     await upload.handle_uploads([ui.upload.SmallFileUpload("update.html", "text/html", file.encode())])
-    await user.should_see("8 seasons of 8 players: 48 new matches in 8 of them", retries=100)
+    await user.should_see("8 seasons of 8 players: 48 new matches.", retries=100)
     await user.should_see("Update my players: 8 players read, 48 matches.")
-    await user.should_see("Speler Nummer3 · 2026 - 2027 · 6 matches (1 walkovers) · 6 new, 0 already in the database")
+    # the season lines are folded away, and the button comes before them
+    lists = list(user.find(marker="season-list").elements)
+    assert lists and not any(x.value for x in lists)
+    button = next(iter(user.find(marker="import-button").elements))
+    page = list(lists[0].parent_slot.parent.descendants())
+    assert page.index(button) < min(page.index(x) for x in lists)
     await user.should_not_see("Import anyway")              # read partly on purpose: nothing to confirm
     user.find(marker="import-button").click()
     await user.should_see("Imported 8 seasons", retries=200)
     with db.session_scope(empty_db) as s:
         assert s.query(db.Match).count() == 48 and s.query(db.Import).count() == 8
+
+
+async def test_long_list_keeps_a_cut_off_season_in_sight(empty_db, user: User, history_html):
+    """Of many seasons only the one that needs an answer is listed, and the button leaves it out until then."""
+    from conftest import main_of
+    main = main_of(history_html)
+    cut = main.replace('>6 <span class="sr-only"> gespeeld', '>9 <span class="sr-only"> gespeeld')
+    partial = 'data-partial="1"'
+    sections = "".join(
+        f'<section class="padel-app-season" data-season="Seizoen 2026-2027" {"" if i == 5 else partial} '
+        f'data-url="https://profiel.knltb.nl/profiel/003FAKE000000{i:02d}AAA/wedstrijdgeschiedenis?sport=Padel">'
+        + (cut if i == 5 else main).replace(
+            "Olaf Goudvink", f"Speler Nummer{i}").replace("(99000114)", f"(990002{i:02d})")
+        + "</section>" for i in range(1, 9))
+    file = ('<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="padel-app-export" content="1"></head><body>'
+            + sections + "</body></html>")
+    await user.open("/import")
+    upload = next(iter(user.find(kind=ui.upload).elements))
+    await upload.handle_uploads([ui.upload.SmallFileUpload("update.html", "text/html", file.encode())])
+    await user.should_see("1 season needs a look from you", retries=100)
+    await user.should_see("Import anyway: this file has 6 of the 9 matches")
+    await user.should_see("Import 7 seasons")
+    user.find(marker="short-ok").click()
+    await user.should_see("Import 8 seasons")
 
 
 async def test_scouting_offers_to_collect_the_group(filled_db, category_page, user: User):
