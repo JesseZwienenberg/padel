@@ -303,6 +303,11 @@ loader in `db.py` → use it.
   The file has one `<section>` per player and season with its own `data-url` (`parser.parse_file`), and a
   `padel-app-note` meta the Import page shows (`parser.export_note`). `padelAppOptions.job` starts a job
   without the app (console, tests).
+- **A partly read season** (`ParsedPage.partial`) is no "short page": the match count is info, no "Import
+  anyway". Its matches continue the stored list order of the season (`importer._order_shift`); never store
+  its places from 0. More than `MANY_FILES` seasons in one upload: the checks are made in a worker thread
+  and kept with the file (`_check`), a line sums them up, and a preview's details are only built when it is
+  opened.
 - **My players who were never imported** (`metrics.never_imported` = `c.mine` minus the players in `c.seasons`, minus
   me; `new_players_job`, mode "new", in the shape of `group_job`): starred first, then most met. A player without a
   link is only in `find` when `stored_bridges` knows from the stored matches on whose page to look (`via`, at most
@@ -315,11 +320,6 @@ loader in `db.py` → use it.
   imported for the first time, and were played before the previous import, out of what `players_news` gets.
 - **`parser.parse_file` cuts the file up as text** and parses one season at a time. Never parse the whole file: 60
   players of 3 seasons took 350 MB that way (now about 50), and the server has 1 GiB.
-- **A partly read season** (`ParsedPage.partial`) is no "short page": the match count is info, no "Import
-  anyway". Its matches continue the stored list order of the season (`importer._order_shift`); never store
-  its places from 0. More than `MANY_FILES` seasons in one upload: the checks are made in a worker thread
-  and kept with the file (`_check`), a line sums them up, and a preview's details are only built when it is
-  opened.
 - **The Dashboard is not the match history.** profiel.knltb.nl opens on `/dashboard`, which shows only the
   latest three matches and links to the full list ("Alle wedstrijden": `/wedstrijdgeschiedenis?sport=Padel`;
   another player's is `/profiel/<id>/wedstrijdgeschiedenis`). Started anywhere else, the script offers a
