@@ -43,10 +43,13 @@ contacts the KNLTB site. If sending does not work, **Download file** gives you o
 
 **More players at once.** Start the bookmark anywhere on profiel.knltb.nl (the Dashboard is fine) and tap **More
 players**. This app opens: choose *Update my players* (new matches of everyone you imported before, the players
-you meet most first) or a group from Scouting, and tap **Start**. The KNLTB page then reads the players one after
+you meet most first), your players you *never imported* (the starred ones, or everyone you played with or against)
+or a group from Scouting, and tap **Start**. The KNLTB page then reads the players one after
 the other and only what can be new. **Stop** ends it early and keeps what was read; then **Send to padel app**
 as usual."""
 COLLECT_SITE = "https://profiel.knltb.nl"
+COLLECT_PREFS = {"what": "update", "days": 4, "min_met": 1}     # what the Collect card remembers
+STARRED, MET = "Starred players I never imported", "Everyone I played with or against, never imported"
 MANY_FILES = 6      # from here on the previews are summed up in one line first
 
 
@@ -78,8 +81,15 @@ def render() -> None:
             note = parser.export_note(data)
             if note:
                 notes.append(note)
+            blank = parser.players_without_matches(pages) if note else []
+            if blank:       # nothing to import of them: remembered, so that "More players" does not offer them again
+                with db.session_scope() as s:
+                    db.add_empty_histories(s, blank, db.utcnow().date())
+                notes.append("Read, but without any padel match: " + ", ".join(name for _, name in blank) + ".")
             players = {parser.history_key(p)[::2] for p in pages if parser.history_key(p)}
             for page in pages:      # a file from the browser script holds every season of a player
+                if (page.profile_id, page.owner_name) in blank:
+                    continue
                 if len(pages) > 1 and page.ok and not page.matches:
                     continue        # a season without matches: nothing to import
                 several = len(pages) > 1 and page.season is not None
@@ -293,11 +303,15 @@ def _check(f: dict, c: kit.Ctx) -> dict:
 def _collect(c: kit.Ctx) -> None:
     """Opened by the browser script's "More players": choose who it should read. The answer (who, and what
     of them is imported already) goes to the profiel.knltb.nl tab that opened this page, and only to it."""
-    prefs = kit.load_prefs("collect", {"what": "update", "days": 4})
+    prefs = kit.load_prefs("collect", COLLECT_PREFS)
     groups = c.groups or {}
-    options = {"update": "Update my players: new matches of my players I imported before"}
+    options = {"update": "Update my players: new matches of my players I imported before", "starred": STARRED, "met": MET}
     options.update({f"group:{gid}": f"Group: {g['name']}" for gid, g in groups.items()})
-    state = {"what": prefs["what"] if prefs["what"] in options else "update", "days": max(0, int(prefs["days"]))}
+    state = {"what": prefs["what"] if prefs["what"] in options else "update", "days": max(0, int(prefs["days"])),
+             "min_met": max(1, int(prefs["min_met"]))}
+    never = metrics.never_imported(c.seasons, c.mine, c.me_id)
+    with db.session_scope() as s:
+        empty = db.get_empty_histories(s)
 
     def job() -> dict:
         if state["what"] == "update":
@@ -305,12 +319,38 @@ def _collect(c: kit.Ctx) -> None:
             return metrics.update_job(metrics.collect_entries(
                 ids, c.seasons, c.imports, c.raw, c.orders, c.players, c.me_id, state["days"]),
                 c.mine if c.me_id is not None else None)
+        if state["what"] in ("starred", "met"):
+            return metrics.new_players_job(metrics.collect_entries(
+                never, c.seasons, c.imports, c.raw, c.orders, c.players, c.me_id), c.added, c.raw, c.players, c.me_id,
+                only_starred=state["what"] == "starred", min_met=state["min_met"], empty=empty)
         g = groups[int(state["what"].split(":")[1])]
         ids = g.get("roster_ids") or []
         unknown = [r["name"] for r, pid in zip(g["roster"], ids) if pid is None]
         via = metrics.roster_bridges(g["roster"], ids, c.players) if g["roster"] else []
         return metrics.group_job(g["name"], metrics.collect_entries(
             g["members"], c.seasons, c.imports, c.raw, c.orders, c.players, c.me_id, state["days"]), unknown, via)
+
+    def new_text(j: dict) -> str:
+        skipped, looked = j["skipped"], j["skipped"]["via"]
+        total, lost = len(j["players"]) + looked, skipped["no_link"] - looked
+        if total:
+            order = (f"{j['starred']} starred first, then the ones you met most"
+                     if state["what"] == "met" and j["starred"] else "the ones you met most first")
+            out = [f"{total} player{'s' if total != 1 else ''} to read{f', {order}' if total > 1 else ''}. Every season of each is read, so a "
+                   "long list takes a while. You can stop at any time, import what was read and come back here later "
+                   "for the rest."]
+        else:
+            out = ["Nobody left to read."]
+        if looked:
+            out.append(f"{looked} of them {'has' if looked == 1 else 'have'} no known link to their profile: it is "
+                       "looked for at the end, on the pages of people they played.")
+        if lost:
+            out.append(f"Not in the run: {lost} without a known link to their profile.")
+        if skipped["empty"]:
+            out.append(f"Left out: {skipped['empty']} read in the last {metrics.EMPTY_HISTORY_DAYS} days who had no matches.")
+        if skipped["few"]:
+            out.append(f"Left out: {skipped['few']} you met fewer than {state['min_met']} times.")
+        return " ".join(out)
 
     def text(j: dict) -> str:
         n, skipped, days = len(j["players"]), j["skipped"], state["days"]
@@ -323,7 +363,12 @@ def _collect(c: kit.Ctx) -> None:
                        "who are not among your players (add one with the star on their Dashboard)."
                        if skipped["not_mine"] else "")
                     + (f" {skipped['no_link']} without a known link to their profile cannot be read."
-                       if skipped["no_link"] else ""))
+                       if skipped["no_link"] else "")
+                    + (f" {len(never)} of your players {'was' if len(never) == 1 else 'were'} never imported and "
+                       f"{'is' if len(never) == 1 else 'are'} not in this run: choose \"{MET}\" for them."
+                       if never else ""))
+        if j["mode"] == "new":
+            return new_text(j)
         return (f"{n} player{'s' if n != 1 else ''} of this group to read."
                 + (f" {skipped['recent']} {last}: only read when others cannot be found." if skipped["recent"] else "")
                 + (f" {skipped['no_link']} without a link to their profile yet: read as soon as they turn up as "
@@ -365,16 +410,25 @@ def _collect(c: kit.Ctx) -> None:
         def choose(key):
             def handler(e) -> None:
                 value = e.value if key == "what" else e.sender.value
-                state[key] = value if key == "what" else max(0, int(value or 0))
+                state[key] = value if key == "what" else max(1 if key == "min_met" else 0, int(value or 0))
+                show_fields()
                 summary.refresh()
             return handler
 
         ui.select(options, value=state["what"], label="What", on_change=choose("what")).props(
             "outlined dense").classes("w-full").mark("collect-what")
-        ui.number("Leave out players imported in the last … days", value=state["days"], min=0, max=365,
+        met = ui.number("Only players I met at least … times", value=state["min_met"], min=1, max=99, step=1,
+                        format="%d").props("outlined dense").classes("w-full").on(
+            "change", choose("min_met")).mark("collect-min-met").tooltip("Starred players are always read.")
+        days = ui.number("Leave out players imported in the last … days", value=state["days"], min=0, max=365,
                   step=1, format="%d").props("outlined dense").classes("w-full").on(
             "change", choose("days")).mark("collect-days").tooltip(
             "0 reads everyone. In a group these players are still read when others cannot be found.")
+
+        def show_fields() -> None:      # only the number that matters for this choice
+            met.set_visibility(state["what"] == "met")
+            days.set_visibility(state["what"] not in ("starred", "met"))
+        show_fields()
         summary()
         ui.button("Start", icon="play_arrow", on_click=start).props("unelevated rounded").mark("collect-start")
 

@@ -2791,6 +2791,79 @@ def group_job(name: str, entries: list[dict], unknown_names: list[str], via: lis
                         "via": len({_name_key(n) for b in via for n in b["for"]})}}
 
 
+EMPTY_HISTORY_DAYS = 30     # a player whose match history was empty is offered again after this many days
+STORED_BRIDGES = 3          # at most this many players are read to find the link of one other
+
+
+def never_imported(seasons: pd.DataFrame, mine, me_id=None) -> set[int]:
+    """My players (`mine`, without me) whose own match history was never imported."""
+    have = {int(p) for p in seasons["player_id"]} if seasons is not None and len(seasons) else set()
+    return {int(p) for p in mine} - have - ({int(me_id)} if me_id is not None else set())
+
+
+def stored_bridges(wanted: list[int], raw: pd.DataFrame, players: pd.DataFrame, me_id=None) -> tuple[list[dict], set[int]]:
+    """(bridges, found): who to read to find the profile link of the players `wanted`, from the stored matches.
+    The bridges have the shape of `roster_bridges`: for each wanted player the (at most STORED_BRIDGES) players
+    with a link who played with or against them last, with the day they last met. Never you: your own page has no
+    profile id. "found": the wanted players this can bring, also the ones who only played someone who is found
+    this way (that player is then read in full, and their pages show the link)."""
+    info = players.set_index("player_id").to_dict("index") if len(players) else {}
+    link = {int(pid): p["profile_id"] for pid, p in info.items()
+            if isinstance(p.get("profile_id"), str) and p["profile_id"] and pid != me_id}
+    want = {int(p) for p in wanted}
+    met: dict[int, dict[int, str]] = {p: {} for p in want}     # wanted player -> {who they played: the last day}
+    if want and len(raw):
+        played = raw[~raw["walkover"].astype(bool)]
+        slots = [f"{s}_id" for s in ("t1p1", "t1p2", "t2p1", "t2p2")]
+        for day, *four in played.loc[played[slots].isin(want).any(axis=1), ["date", *slots]].itertuples(index=False, name=None):
+            day = pd.Timestamp(day).date().isoformat()
+            for p in want.intersection(four):
+                for q in four:
+                    if q != p and q != me_id:
+                        met[p][q] = max(met[p].get(q, ""), day)
+    bridges: dict[int, dict] = {}
+    found = set()
+    for p in wanted:
+        direct = sorted((q for q in met[p] if q in link), key=lambda q: (met[p][q], -q), reverse=True)
+        for q in direct[:STORED_BRIDGES]:
+            b = bridges.setdefault(q, {"id": link[q], "name": info[q].get("name") or "?", "dates": set(), "for": []})
+            b["dates"].add(met[p][q])
+            b["for"].append(info[p].get("name") or "?")
+            found.add(p)
+    while more := {p for p in want - found if found.intersection(met[p])}:
+        found |= more
+    out = [{**b, "dates": sorted(b["dates"], reverse=True)} for b in bridges.values()]
+    return sorted(out, key=lambda b: -len(b["for"])), found
+
+
+def new_players_job(entries: list[dict], starred, raw: pd.DataFrame, players: pd.DataFrame, me_id=None,
+                    only_starred: bool = False, min_met: int = 1, empty: dict | None = None, today=None) -> dict:
+    """The job "read my players who were never imported" (`never_imported`), every season in full: the starred ones
+    first, then the ones you met most, so that a run stopped halfway brought the most useful part.
+    `only_starred`: the starred ones alone; `min_met`: the others only when you met them this often; `empty`:
+    {player id: day} of the players read before who had no matches (`db.get_empty_histories`), left out for
+    EMPTY_HISTORY_DAYS. Players without a known link are in "find" when the stored matches say on whose page
+    to look ("via"); the others cannot be read: in "find" they would start the script's long wider search.
+    "skipped": {"no_link" (all without a link), "via" (of them, looked for), "empty", "few"} counts, and "starred":
+    how many of the players to read are starred."""
+    today = pd.Timestamp(today if today is not None else pd.Timestamp.now()).date()
+    starred = {int(p) for p in starred}
+    blank = {p for p, day in (empty or {}).items() if (today - day).days < EMPTY_HISTORY_DAYS}
+    never = [e for e in entries if not e["seasons"] and (e["player_id"] in starred or not only_starred)]
+    never.sort(key=lambda e: (e["player_id"] not in starred, -e["mine"], e["name"].lower()))
+    often = [e for e in never if e["player_id"] in starred or e["mine"] >= min_met]
+    todo = [e for e in often if e["player_id"] not in blank]
+    linked = [e for e in todo if e["id"] is not None]
+    unlinked = [e for e in todo if e["id"] is None]
+    via, found = stored_bridges([e["player_id"] for e in unlinked], raw, players, me_id)
+    find = [e for e in unlinked if e["player_id"] in found]
+    return {"mode": "new", "label": "Starred players" if only_starred else "Never imported",
+            "players": [_job_player(e) for e in linked], "recent": [], "find": [_job_player(e) for e in find], "via": via,
+            "starred": sum(1 for e in linked + find if e["player_id"] in starred),
+            "skipped": {"no_link": len(unlinked), "via": len(find), "empty": len(often) - len(todo),
+                        "few": len(never) - len(often)}}
+
+
 def my_players(raw: pd.DataFrame, me_id, extra=()) -> set[int]:
     """The players you care about: everyone who played a match with you (partner or opponent), you, and
     the ones you added yourself (`extra`)."""

@@ -159,6 +159,7 @@ class ParsedPage:
     matches: list[ParsedMatch] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
     pending: list[str] = field(default_factory=list)    # matches without a result yet: left out (`no_result_yet`)
+    nothing_played: bool = False    # a match history without any match, and no sign that one failed to load
     partial: bool = False       # only the newest matches of the season, on purpose (the browser script's update)
     has_padel_summary: bool = False
     match_list_loaded: bool = False
@@ -886,6 +887,7 @@ def parse_history_page(html: str | bytes, season_label: str | None = None) -> Pa
                 break
     if active is None:
         page.errors.append("The chosen season was not found on this match history page.")
+        page.nothing_played = not cards
         return page
 
     # --- summary
@@ -954,6 +956,7 @@ def parse_history_page(html: str | bytes, season_label: str | None = None) -> Pa
     _infer_missing_dates(page)
     _derive_owner_changes(page)
     page.match_list_loaded = bool(page.matches) or season.n_matches == 0
+    page.nothing_played = not cards and not season.n_matches
     if not page.match_list_loaded:
         page.errors.append(NO_HISTORY_MATCHES_MESSAGE)
     return page
@@ -985,17 +988,17 @@ def parse_file(html: str | bytes) -> list[ParsedPage]:
         # newest pages of the season were read, because the rest is already imported
         url = sec.get("data-url") or ""
         own_head = EXPORT_HEAD.format(url=url.replace("--", "")) if _SECTION_URL_RE.match(url) else head
-        page = parse_history_page(own_head + "<body>" + str(sec) + "</body>",
+        page = parse_history_page(own_head + "<body>" + html_of + "</body>",
                                   season_label=sec.get("data-season") or "")
         page.partial = sec.get("data-partial") == "1"
         pages.append(page)
     return pages
 
 
+_SECTION_RE = re.compile(r'<section\b[^>]*\bclass="padel-app-season"[^>]*>', re.I)
 EXPORT_HEAD = ('<!-- saved from url={url} --><html><head><meta charset="utf-8">'
                '<meta name="padel-app-export" content="1"></head>')
 _SECTION_URL_RE = re.compile(r"https://profiel\.knltb\.nl/[A-Za-z0-9/_?=&.%-]*$")
-_SECTION_RE = re.compile(r'<section\b[^>]*\bclass="padel-app-season"[^>]*>', re.I)
 _EXPORT_NOTE_RE = re.compile(r'<meta[^>]+name="padel-app-note"[^>]+content="([^"]*)"', re.I)
 
 
@@ -1005,6 +1008,17 @@ def export_note(html: str | bytes) -> str | None:
     import html as html_lib
     m = _EXPORT_NOTE_RE.search(_text(html)[:20000])
     return _clean(html_lib.unescape(m.group(1)))[:600] or None if m else None
+
+
+def players_without_matches(pages: list[ParsedPage]) -> list[tuple[str | None, str]]:
+    """(profile id, name) of the players in a file from the browser script who were read and have no padel
+    matches at all: every season on their page is in the file and empty. Someone stopped halfway is not one."""
+    by_player: dict[tuple, list[ParsedPage]] = {}
+    for p in pages:
+        if p.layout == "history" and p.owner_name:
+            by_player.setdefault((p.profile_id, p.owner_name), []).append(p)
+    return [who for who, own in by_player.items() if all(p.nothing_played for p in own)
+            and len(own) >= max(len(p.seasons_available) for p in own)]
 
 
 def history_key(page: ParsedPage) -> tuple | None:
