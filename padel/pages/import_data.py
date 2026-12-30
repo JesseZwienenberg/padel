@@ -50,7 +50,7 @@ as usual."""
 COLLECT_SITE = "https://profiel.knltb.nl"
 COLLECT_PREFS = {"what": "update", "days": 4, "min_met": 1}     # what the Collect card remembers
 STARRED, MET = "Starred players I never imported", "Everyone I played with or against, never imported"
-MANY_FILES = 6      # from here on the previews are summed up in one line first
+MANY_FILES = 6      # with more seasons than this: a summary and the Import button first, the list folded away below
 
 
 WAITING = ("Waiting for the matches from the KNLTB tab… If nothing shows up here, go back to that tab and tap "
@@ -172,34 +172,59 @@ def render() -> None:
                 ui.button("See what's new", icon="celebration",
                           on_click=lambda: ui.navigate.to(kit.player_url(c.me_id) + "&news=1")).props(
                     "unelevated rounded no-caps").mark("see-news")
-            for msg in notes:
-                theme.note(msg)
+            many = len(files) > MANY_FILES
+            if not many:
+                for msg in notes:
+                    theme.note(msg)
             if from_site and not files and not messages:
                 theme.note(WAITING)
             known_seasons = sorted(set(c.raw["season"]) if len(c.raw) else set(),
                                    key=lambda s: parser.season_start_year(s) or 0, reverse=True)
             ready = []
-            if len(files) > MANY_FILES:
-                # a file with many players: what is in it in one line, and what needs a look first
+
+            def show(f: dict) -> None:
+                with theme.card(pad=10, cls="w-full"):
+                    season = _preview(f, c, known_seasons, previews.refresh, lazy=many)
+                if season:
+                    ready.append((f, season))
+
+            if many:
+                # a file with many players: the summary and the button come first, and only what waits for an
+                # answer is listed below them. The rest is there to open, not to scroll past.
                 checks = [_check(f, c) for f in files]
-                new = sum(k["n_new"] for k in checks)
-                with_new = sum(1 for k in checks if k["n_new"])
+                new, with_new = sum(k["n_new"] for k in checks), sum(1 for k in checks if k["n_new"])
                 players = len({parser.history_key(f["page"])[::2] if parser.history_key(f["page"]) else f["name"]
                                for f in files})
                 theme.note(f"{len(files)} seasons of {players} player{'s' if players != 1 else ''}: {new} new "
-                           f"match{'es' if new != 1 else ''} in {with_new} of them; the other "
-                           f"{len(files) - with_new} have nothing new. Seasons that need a look and seasons with "
-                           "new matches are listed first.")
-                files.sort(key=lambda f: (_check(f, c)["status"] == "ok", not _check(f, c)["n_new"]))
-            for f in files:
-                with theme.card(pad=10, cls="w-full"):
-                    season = _preview(f, c, known_seasons, previews.refresh, lazy=len(files) > MANY_FILES)
-                if season:
-                    ready.append((f, season))
+                           f"match{'es' if new != 1 else ''}"
+                           + (f" in {with_new} of the seasons." if 0 < with_new < len(files) else "."))
+                action = ui.column().classes("w-full")      # the button: filled when `ready` is known
+                for msg in notes:
+                    theme.note(msg)
+                files.sort(key=lambda f: not _check(f, c)["n_new"])
+                asking = [f for f in files if _needs_answer(f, _check(f, c))]
+                rest = [f for f in files if not _needs_answer(f, _check(f, c))]
+                warned = [f for f in rest if _check(f, c)["status"] != "ok"]
+                if asking:
+                    n = len(asking)
+                    theme.note(f"{n} season{'s need' if n != 1 else ' needs'} a look from you:", "warning")
+                    for f in asking:
+                        show(f)
+                for title, part in (("with a warning", warned),
+                                    ("with all checks ok", [f for f in rest if f not in warned])):
+                    if part:
+                        with ui.expansion(f"{len(part)} season{'s' if len(part) != 1 else ''} {title}").classes(
+                                "w-full ph-card").mark("season-list"):
+                            for f in part:
+                                show(f)
+            else:
+                for f in files:
+                    show(f)
+                action = ui.column().classes("w-full")
             if ready:
                 n = len(ready)
                 seasons = f"{n} season{'s' if n != 1 else ''}"
-                with ui.row().classes("items-center gap-3"):   # while it runs: a spinner and a line saying so
+                with action, ui.row().classes("items-center gap-3"):   # while it runs: a spinner and a line saying so
                     button = ui.button(f"Import {seasons}", icon="download_done").props(
                         "unelevated rounded" + (" loading" if busy["on"] else "")).mark("import-button")
                     status = ui.label(f"Importing {seasons}… this takes "
@@ -298,6 +323,19 @@ def _check(f: dict, c: kit.Ctx) -> dict:
     f["check"] = {"key": key, "n_new": n_new, "n_known": n_known, "conflicts": conflicts, "report": report,
                   "status": status}
     return f["check"]
+
+
+def _is_short(page: parser.ParsedPage) -> bool:
+    """Fewer matches than the header says: probably a page that was cut off or saved too early."""
+    header_n = page.season.n_matches if page.season else None
+    return (header_n is not None and not page.partial
+            and len(page.matches) + len(page.skipped) + len(page.pending) < header_n)
+
+
+def _needs_answer(f: dict, check: dict) -> bool:
+    """Whether this file has something to fill in, tick or fix, so it may not be folded away in a long list."""
+    page = f["page"]
+    return bool(page.errors or page.kind == "fragment" or check["conflicts"] or _is_short(page))
 
 
 def _collect(c: kit.Ctx) -> None:
@@ -457,10 +495,9 @@ def _preview(f: dict, c: kit.Ctx, known_seasons: list[str], redraw, lazy: bool =
     status = importer.report_status(report)
     walkovers = sum(1 for m in page.matches if m.walkover)
     header_n = page.season.n_matches if page.season else None
-    short = (header_n is not None and not page.partial
-             and len(page.matches) + len(page.skipped) + len(page.pending) < header_n)
+    short = _is_short(page)
     ready = bool(season and (owner_member or page.kind == "page")) and (not short or f.get("short_ok"))
-    needs_input = fragment or short or bool(conflicts)
+    needs_input = _needs_answer(f, check)
 
     # one line per file: who, which season, how many matches, how many of them are new, and whether
     # every check passed. It opens by itself when something needs a look.
@@ -547,7 +584,6 @@ def _preview(f: dict, c: kit.Ctx, known_seasons: list[str], redraw, lazy: bool =
         exp.on_value_change(open_details)
 
     if short:
-        # fewer matches than the header says: probably a page that was cut off or saved too early
         def confirm_short(e) -> None:
             f["short_ok"] = bool(e.value)
             redraw()

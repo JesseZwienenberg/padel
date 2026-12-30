@@ -118,11 +118,12 @@ want to use it on your phone: it sends to the app it was copied from. Then, for 
 2. Start the bookmark. On a PC, click it. On an Android phone, tap the address bar, type `psave` and tap the
    suggestion with the star (Chrome does not run it from the bookmarks menu, and pressing Go searches
    instead). It goes through every season and page at a calm pace (a few seconds a page).
-3. Tap **Send to padel app**: the Import page opens with one line per season. **Download file** gives the same
+3. Tap **Send to padel app**: the Import page opens with what was read. **Download file** gives the same
    as a file to upload yourself, for when sending does not work.
 4. Check the preview, then confirm. Each line is one season: player, season, matches, how many are new and
    whether every check passed. It opens to the full validation report, and opens by itself when something
-   needs a look.
+   needs a look. With more than six seasons the total and the Import button come first; below them only the
+   seasons that need an answer from you are listed, and the others are folded away.
 
 It runs in your own browser, only reads the page and sends the matches to your own app, when you tap the
 button. The bookmark itself is short (Chrome on Android does not run a long one): it loads the script
