@@ -306,6 +306,18 @@ The round icons at the top right (a menu button on a phone) lead to:
   mixed GD draw is the opposite); a gender you set by hand always wins and is never overwritten.
 - **Import**, **Data checks**, **Settings**.
 
+### Glass & Glory
+
+The game [Glass & Glory](https://jessezwienenberg.github.io/Glass-Glory/) can have your players as opponents and partners. In
+the game open Settings, *Players*, and tap **Get my players**: this app opens at its page for the game (also under Settings here),
+and **Send to Glass & Glory** sends them to the tab you came from. They stay on that phone or PC. Do it again when ratings have
+changed. If sending does not work, **Download as a file** and open that in the game.
+
+With each player go their name, rating, gender and the partners they play with most; no member numbers and no matches. On the same
+page you can upload an Excel file with how some of them look and play: columns *Player* (the number in the address of their profile,
+`/player?id=12`), *Description*, *Traits*, *Side* and *Other*. You see the names before you save. A new upload replaces the whole
+list. It is stored in the database, so it is in the backup too.
+
 ### Backup
 
 Settings has **Download a backup**: everything in the app as one file, `padel-backup-<date>.db`. Your notes, sides,

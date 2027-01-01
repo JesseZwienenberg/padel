@@ -11,7 +11,7 @@ from nicegui import ui
 from padel import db
 from padel import ui as kit
 from padel.core import asyncio_quiet, config, theme
-from padel.pages import (annotations, compare, dashboard, data_checks, events, import_data, leaderboard,
+from padel.pages import (annotations, compare, dashboard, data_checks, events, game, import_data, leaderboard,
                          matches, opponents, partners, player, records, scouting, season, settings, stats,
                          time_stats, whatif)
 
@@ -24,7 +24,7 @@ ROUTES = {
     "/settings": settings,
 }
 # Pages that are only reached from another page, so not in the menu.
-DETAIL_ROUTES = {"/player": player}
+DETAIL_ROUTES = {"/player": player, "/game": game}
 
 
 def _register(path: str, module) -> None:
@@ -39,6 +39,7 @@ def _register(path: str, module) -> None:
 
 for _path, _module in {**ROUTES, **DETAIL_ROUTES}.items():
     _register(_path, _module)
+game.install()      # the players as JSON, which the page /game fetches
 
 
 def main() -> None:

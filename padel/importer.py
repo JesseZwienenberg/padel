@@ -9,7 +9,7 @@ from itertools import permutations
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from padel import db, parser
+from padel import db, game, parser
 from padel import rating
 from padel.parser import CategoryPage, ParsedMatch, ParsedPage, ParsedPlayer, owner_view, season_start_year
 
@@ -908,6 +908,7 @@ def merge_players(session: Session, keep_id: int, drop_id: int) -> dict:
     if drop.id in db.get_added_players(session):        # added to "my players": the kept one is now
         db.set_player_added(session, drop.id, False)
         db.set_player_added(session, keep.id, True)
+    game.move_said(session, keep.id, drop.id)
     session.flush()
     session.delete(drop)
     session.flush()
