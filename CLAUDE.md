@@ -435,7 +435,8 @@ loader in `db.py` → use it.
   on the game's side). The Google sign-in of this app is the login, so the route must never get a CORS header or leave IAP. When the
   tabs have lost each other (sign-in, a `Cross-Origin-Opener-Policy`), "Download as a file" is the way. What a player holds is in
   `game.people`, and in docs/REAL_PLAYERS.md there: change both sides, and the game keeps reading the old form. Never send a member
-  number, profile id or match. Ids are keyed hashes (`game_secret`, a settings row made once: with another one careers in the game
+  number, profile id or match. Everybody goes along, also without a rating (`game.guesses`: the average of who they played
+  with). Ids are keyed hashes (`game_secret`, a settings row made once: with another one careers in the game
   lose their people). The list with descriptions (`game.read_list`, an .xlsx with the player's id from `/player?id=`) is the settings
   row `game_said`, replaced by every upload; its words go along as they are and the game makes sense of them.
   `merge_players` moves them to the kept player.

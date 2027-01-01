@@ -64,6 +64,16 @@ def test_ratings_are_those_of_the_leaderboard(filled_db):   # noqa: F811
     assert {p: round(r, 4) for p, r in board.items()} == {p: round(mine[p], 4) for p in board.index}
 
 
+def test_everybody_goes_along_also_without_a_rating(filled_db):   # noqa: F811
+    c = kit.ctx()
+    assert len(made(c)) == len(c.players)
+    four = [int(c.raw.iloc[0][f"{x}_id"]) for x in ("t1p1", "t1p2", "t2p1", "t2p2")]
+    raw = c.raw.iloc[:1]
+    known = {four[1]: 5.0, four[2]: 6.0, four[3]: 7.0}
+    assert game.guesses(raw, known) == {four[0]: 6.0}
+    assert game.guesses(raw, {}) == {}          # nothing to go by
+
+
 def test_mates_are_who_they_played_with_most(filled_db):   # noqa: F811
     c = kit.ctx()
     ids = {game.game_id(p, "secret"): p for p in c.players["player_id"]}
