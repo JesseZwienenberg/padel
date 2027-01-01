@@ -15,7 +15,7 @@ from padel.core import theme
 
 # The only address the players are ever sent to.
 GAME = "https://jessezwienenberg.github.io"
-SCOPES = {"all": "Everyone", "mine": "Only my players"}
+SCOPES = ("all", "mine")
 PARCEL_PATH = "/game/players.json"
 ANSWER_SECONDS = 15
 SHOWN = 300     # lines of the list on the page
@@ -80,6 +80,8 @@ def render() -> None:
 
 
 def _send() -> None:
+    c = kit.ctx()
+    there = {"all": len(c.players), "mine": int(c.players["player_id"].isin(c.mine).sum())}
     state = kit.load_prefs("game", {"scope": "all"})
     if state["scope"] not in SCOPES:
         state["scope"] = "all"
@@ -96,7 +98,10 @@ def _send() -> None:
             got = "no answer"
         send_button.props(remove="loading")
         if isinstance(got, int) and got:
-            say(f"{got:,} players are in the game now. Go back to it if this tab stays open.", "ok")
+            left = there[state["scope"]] - got
+            say(f"{got:,} players are in the game now. Go back to it if this tab stays open."
+                + (f" {left:,} stayed behind: they have no rating, and neither has anybody they played with."
+                   if left > 0 else ""), "ok")
         elif got == "nobody":
             say("None of these players has a rating yet.", "warning")
         elif got == "no game":
@@ -125,7 +130,8 @@ def _send() -> None:
     with theme.card(cls="w-full"):
         theme.heading("Send your players to the game", "They go straight to the game in the tab that you came from, "
                                                         "and stay on this device. Do it again when ratings have changed.")
-        ui.toggle(SCOPES, value=state["scope"], on_change=choose).props("no-caps rounded unelevated").classes(
+        ui.toggle({"all": f"Everyone in the database ({there['all']:,})", "mine": f"Only my players ({there['mine']:,})"},
+                  value=state["scope"], on_change=choose).props("no-caps rounded unelevated").classes(
             "q-mt-sm").mark("game-scope")
         with ui.row().classes("items-center gap-3 q-mt-sm").style("flex-wrap:wrap"):
             send_button = ui.button("Send to Glass & Glory", icon="sports_esports", on_click=send).props(
@@ -134,6 +140,7 @@ def _send() -> None:
                 "outline rounded no-caps").mark("game-download")
         result = ui.column().classes("w-full q-mt-sm")
         ui.label("What goes along: name, rating, man or woman, who they play with most, and what you wrote below. "
+                 "Who has no rating yet gets the average of the people they played with. "
                  "No member numbers and no matches. The file has full names in it: keep it to yourself.").classes(
             "ph-muted text-sm")
 
@@ -204,7 +211,7 @@ def _said() -> None:
     with theme.card(cls="w-full"):
         theme.heading("What you wrote about players", "An Excel file (.xlsx) with the columns Player (the number in the "
                       "address of their profile), Description, Traits, Side and Other. Everybody who is not in it gets "
-                      "a balanced profile that fits their rating.")
+                      "a balanced profile that fits their rating, and a plain look.")
         uploader = ui.upload(label="Your list (.xlsx)", auto_upload=True, on_upload=uploaded, max_file_size=5_000_000,
                              on_rejected=lambda: ui.notify("Choose an Excel file (.xlsx).", type="warning")).props(
             'accept=".xlsx" flat color=secondary').classes("q-mt-sm").mark("said-upload")

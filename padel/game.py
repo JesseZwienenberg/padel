@@ -144,10 +144,25 @@ def ratings(players: pd.DataFrame, tables: pd.DataFrame) -> dict[int, float]:
     return out
 
 
+def guesses(raw: pd.DataFrame, known: dict[int, float]) -> dict[int, float]:
+    """{player id: a rating} for the players without one: the average of the players they were on court with (or would
+    have been: a walkover counts here). Somebody who only met others without a rating is left out."""
+    met: dict[int, list[float]] = defaultdict(list)
+    if not raw.empty:
+        for four in raw[["t1p1_id", "t1p2_id", "t2p1_id", "t2p2_id"]].itertuples(index=False):
+            ids = [int(p) for p in four if pd.notna(p)]
+            for pid in ids:
+                if pid not in known:
+                    met[pid] += [known[p] for p in ids if p in known]
+    return {pid: sum(near) / len(near) for pid, near in met.items() if near}
+
+
 def people(raw: pd.DataFrame, players: pd.DataFrame, tables: pd.DataFrame, said: dict[int, dict[str, str]],
            secret: str, only=None) -> list[dict]:
-    """Everybody with a rating (of `only`, when given) as the game reads them. tables: `Ctx.tables()`."""
+    """Everybody (of `only`, when given) as the game reads them. tables: `Ctx.tables()`. Who has no rating goes along
+    with a guess (`guesses`), because the game has to know how good somebody is."""
     now = ratings(players, tables)
+    now |= guesses(raw, now)
     names = {int(p.player_id): " ".join(str(p.name).split()) for p in players.itertuples() if p.name}
     going = {pid for pid in now if names.get(pid) and (only is None or pid in only)}
     partners = mates(raw)

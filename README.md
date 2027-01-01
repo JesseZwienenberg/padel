@@ -313,6 +313,9 @@ the game open Settings, *Players*, and tap **Get my players**: this app opens at
 and **Send to Glass & Glory** sends them to the tab you came from. They stay on that phone or PC. Do it again when ratings have
 changed. If sending does not work, **Download as a file** and open that in the game.
 
+Everyone in the database goes along, also players you never met (or choose *Only my players*). Someone without a rating gets the
+average of the people they played with.
+
 With each player go their name, rating, gender and the partners they play with most; no member numbers and no matches. On the same
 page you can upload an Excel file with how some of them look and play: columns *Player* (the number in the address of their profile,
 `/player?id=12`), *Description*, *Traits*, *Side* and *Other*. You see the names before you save. A new upload replaces the whole
