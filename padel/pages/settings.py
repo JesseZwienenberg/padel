@@ -126,6 +126,11 @@ def render() -> None:
                                 "sides, stars and genders, which no import can bring back.")
         _backup()
 
+        # ---- the game
+        theme.heading("Glass & Glory", "Send your players to the game, and say how some of them look and play.")
+        ui.button("Open", icon="sports_esports", on_click=lambda: ui.navigate.to("/game")).props(
+            "outline rounded no-caps").mark("open-game")
+
         # ---- database
         theme.heading("Database")
         url = db.database_url()

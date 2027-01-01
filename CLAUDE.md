@@ -28,6 +28,7 @@ padel/browser/       save_history.js: the browser script (bookmark) that collect
 padel/pages/*.py     one page each, exposing render() (scouting.py = groups), except pair_board.py and matrix.py
                      (the 2nd and 3rd view of the Leaderboard: section(c)), match_detail.py (a dialog: show())
                      and news.py (What's new on the Dashboard: card(c))
+padel/game.py        the players for the game Glass & Glory, and the list with what was written about them
 padel/migrations/    Alembic env.py + versions/
 tests/               logic tests, test_migrations.py, test_app.py (NiceGUI user fixture),
                      test_migrate_to_cloud.py, test_idle.py
@@ -428,5 +429,15 @@ loader in `db.py` → use it.
 - **An older schema in a test** (after `command.downgrade`) has not got the newest columns: select the columns you
   need, not whole models (`select(db.Match)` asks for all of them).
 - **A sort order of its own for a text column**: put the key in the row as `_s_<col>` (`kit.stat_table(sort_keys=)`).
+- **The game Glass & Glory** (repository Glass-Glory, a public page) gets its players from here. Its settings open `/game`
+  (`pages/game.py`, a detail route; Settings links to it), which fetches `/game/players.json` and posts it to the tab that
+  opened it, only to the game's own address (`GAME`; `GAME_ORIGIN` for trying it locally, with `VITE_PADEL=http://localhost:8081`
+  on the game's side). The Google sign-in of this app is the login, so the route must never get a CORS header or leave IAP. When the
+  tabs have lost each other (sign-in, a `Cross-Origin-Opener-Policy`), "Download as a file" is the way. What a player holds is in
+  `game.people`, and in docs/REAL_PLAYERS.md there: change both sides, and the game keeps reading the old form. Never send a member
+  number, profile id or match. Ids are keyed hashes (`game_secret`, a settings row made once: with another one careers in the game
+  lose their people). The list with descriptions (`game.read_list`, an .xlsx with the player's id from `/player?id=`) is the settings
+  row `game_said`, replaced by every upload; its words go along as they are and the game makes sense of them.
+  `merge_players` moves them to the kept player.
 - **Cold starts.** Online, the first request after a quiet spell starts the app (a few seconds,
   plus Neon waking up). Import-time work in `main.py` and the page modules makes that slower.
